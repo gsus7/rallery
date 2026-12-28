@@ -111,7 +111,10 @@ private fun Overlay(vm: AppViewModel, screen: Screen) {
     when (screen) {
         is Screen.Viewer -> ViewerScreen(vm, screen)
         is Screen.Story -> StoryPlayerScreen(vm, screen.story)
-        is Screen.Document -> DocumentScreen(vm, screen.item)
+        is Screen.Document -> DocumentScreen(screen.item, onBack = { vm.back() }) {
+            vm.trash(listOf(screen.item.id))
+            vm.back()
+        }
         is Screen.Editor -> EditorScreen(vm, screen.item)
         is Screen.Person -> PersonScreen(vm, screen.person)
         Screen.People -> PeopleScreen(vm)

@@ -51,6 +51,9 @@ class MediaThumbFetcher(private val data: MediaThumb, private val options: Optio
     }
 }
 
+/** Files from other apps may have no path, only a content address. */
+private fun MediaItem.source(): Any = if (path.isEmpty()) Uri.parse(uri) else File(path)
+
 private fun MediaItem.thumbKey() = "thumb:$id:$mtime"
 
 fun thumbRequest(context: Context, item: MediaItem): ImageRequest = ImageRequest.Builder(context)
@@ -63,7 +66,7 @@ fun thumbRequest(context: Context, item: MediaItem): ImageRequest = ImageRequest
 
 /** Full-screen image; shows the cached thumbnail until the original is decoded. */
 fun fullRequest(context: Context, item: MediaItem): ImageRequest = ImageRequest.Builder(context)
-    .data(File(item.path))
+    .data(item.source())
     .placeholderMemoryCacheKey(item.thumbKey())
     .crossfade(false)
     .build()
@@ -74,7 +77,7 @@ fun detailRequest(context: Context, item: MediaItem): ImageRequest {
     var size = if (longest > 0) longest else DETAIL_PX
     while (size > DETAIL_PX) size = (size + 1) / 2
     return ImageRequest.Builder(context)
-        .data(File(item.path))
+        .data(item.source())
         .size(size)
         .scale(Scale.FIT)
         .precision(Precision.INEXACT)

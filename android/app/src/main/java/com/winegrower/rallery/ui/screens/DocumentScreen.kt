@@ -31,14 +31,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.winegrower.rallery.core.MediaItem
 import com.winegrower.rallery.docs.DocumentReader
-import com.winegrower.rallery.ui.AppViewModel
 import com.winegrower.rallery.ui.MediaActions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 
 @Composable
-fun DocumentScreen(vm: AppViewModel, item: MediaItem) {
+fun DocumentScreen(item: MediaItem, onBack: () -> Unit, onTrash: (() -> Unit)? = null) {
     val context = LocalContext.current
     val file = remember(item.path) { File(item.path) }
     val isPdf = item.name.endsWith(".pdf", true)
@@ -53,13 +52,13 @@ fun DocumentScreen(vm: AppViewModel, item: MediaItem) {
     }
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         androidx.compose.foundation.layout.Row(Modifier.fillMaxWidth().padding(4.dp)) {
-            TextButton(onClick = { vm.back() }) { Text("Назад") }
+            TextButton(onClick = onBack) { Text("Назад") }
             Text(item.name, modifier = Modifier.weight(1f).padding(top = 12.dp), maxLines = 1)
             IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, null) }
             DropdownMenu(menu, { menu = false }) {
                 DropdownMenuItem({ Text("Поделиться") }, { menu = false; MediaActions.share(context, listOf(item)) })
                 DropdownMenuItem({ Text("Открыть через…") }, { menu = false; MediaActions.openWith(context, item) })
-                DropdownMenuItem({ Text("В корзину") }, { menu = false; vm.trash(listOf(item.id)); vm.back() })
+                if (onTrash != null) DropdownMenuItem({ Text("В корзину") }, { menu = false; onTrash() })
                 if (!isPdf) DropdownMenuItem({ Text("Печать") }, { menu = false; MediaActions.printText(context, item.name, text) })
             }
         }

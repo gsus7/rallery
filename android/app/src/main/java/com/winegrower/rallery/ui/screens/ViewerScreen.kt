@@ -29,11 +29,14 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,6 +44,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.media3.common.MediaItem as Media3Item
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
@@ -147,18 +151,29 @@ fun ViewerScreen(vm: AppViewModel, screen: Screen.Viewer) {
     }
 }
 
+/** Plays a video or audio file given by path or content address. */
 @Composable
-private fun VideoPane(path: String) {
+fun VideoPane(source: String) {
     val context = LocalContext.current
-    val player = remember(path) {
+    var position by rememberSaveable(source) { mutableLongStateOf(0L) }
+    val player = remember(source) {
         ExoPlayer.Builder(context).build().apply {
-            setMediaItem(Media3Item.fromUri(path))
+            setMediaItem(Media3Item.fromUri(source))
+            seekTo(position)
             prepare()
             playWhenReady = true
         }
     }
-    androidx.compose.runtime.DisposableEffect(player) { onDispose { player.release() } }
-    AndroidView(factory = { PlayerView(it).apply { this.player = player } }, modifier = Modifier.fillMaxSize())
+    // Declared first, so it is released after the effect below has read the position.
+    DisposableEffect(player) { onDispose { player.release() } }
+    // Do not keep playing behind other apps, and continue from the same place after a rotation.
+    LifecycleStartEffect(player) {
+        onStopOrDispose {
+            position = player.currentPosition
+            player.pause()
+        }
+    }
+    AndroidView(factory = { PlayerView(it) }, modifier = Modifier.fillMaxSize(), update = { it.player = player })
 }
 
 @Composable
