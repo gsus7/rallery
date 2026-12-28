@@ -1,0 +1,144 @@
+package com.winegrower.rallery.core
+
+import android.content.Context
+import android.media.MediaScannerConnection
+import android.os.Environment
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+
+class MediaRepository(private val context: Context) {
+    private val scanner = MediaScanner(context)
+    val trashDir: String =
+        File(Environment.getExternalStorageDirectory(), ".RalleryTrash").absolutePath
+
+    suspend fun setup() = withContext(Dispatchers.IO) {
+        parseObject(NativeCore.setup(context.filesDir.absolutePath))
+    }
+
+    suspend fun rescan(): Int = withContext(Dispatchers.IO) {
+        val payload = scanner.scan()
+        parseObject(NativeCore.ingestCatalog(payload)).optInt("count")
+    }
+
+    suspend fun list(kind: String, query: String = "", offset: Int = 0, limit: Int = Int.MAX_VALUE, hidden: Boolean = false) =
+        withContext(Dispatchers.IO) { parsePage(NativeCore.listItems(kind, query, offset, limit, hidden)) }
+
+    suspend fun folders(kind: String) = withContext(Dispatchers.IO) { parseFolders(NativeCore.folders(kind)) }
+
+    suspend fun folderItems(path: String, kind: String) =
+        withContext(Dispatchers.IO) { parsePage(NativeCore.folderItems(path, kind, 0, 5000)) }
+
+    suspend fun item(id: String) = withContext(Dispatchers.IO) { parseObject(NativeCore.item(id)).toMediaItem() }
+
+    suspend fun setFavorite(ids: Collection<String>, favorite: Boolean) = withContext(Dispatchers.IO) {
+        parseObject(NativeCore.setFavorite(idsJson(ids), favorite))
+    }
+
+    suspend fun setHidden(ids: Collection<String>, hidden: Boolean) = withContext(Dispatchers.IO) {
+        parseObject(NativeCore.setHidden(idsJson(ids), hidden))
+    }
+
+    suspend fun trash(ids: Collection<String>): List<String> = withContext(Dispatchers.IO) {
+        val obj = parseObject(NativeCore.trash(idsJson(ids), trashDir))
+        val moved = obj.optJSONArray("moved")
+        val paths = buildList {
+            if (moved != null) for (i in 0 until moved.length()) add(moved.getString(i))
+        }
+        notifyMedia(paths)
+        paths
+    }
+
+    suspend fun restore(ids: Collection<String>) = withContext(Dispatchers.IO) {
+        val obj = parseObject(NativeCore.restore(idsJson(ids)))
+        val arr = obj.optJSONArray("restored")
+        val paths = buildList { if (arr != null) for (i in 0 until arr.length()) add(arr.getString(i)) }
+        notifyMedia(paths)
+    }
+
+    suspend fun deleteForever(ids: Collection<String>) = withContext(Dispatchers.IO) {
+        parseObject(NativeCore.deleteForever(idsJson(ids)))
+    }
+
+    suspend fun emptyTrash() = withContext(Dispatchers.IO) { parseObject(NativeCore.emptyTrash()) }
+
+    suspend fun trashList() = withContext(Dispatchers.IO) { parseItems(NativeCore.trashList()) }
+
+    suspend fun hiddenItems() = withContext(Dispatchers.IO) { parsePage(NativeCore.hiddenItems()).items }
+
+    suspend fun favorites() = withContext(Dispatchers.IO) { parsePage(NativeCore.favorites("")).items }
+
+    suspend fun copy(id: String, dest: String) = withContext(Dispatchers.IO) {
+        val path = parseObject(NativeCore.copyItem(id, dest)).optString("path")
+        notifyMedia(listOf(path))
+        path
+    }
+
+    suspend fun move(id: String, dest: String) = withContext(Dispatchers.IO) {
+        val path = parseObject(NativeCore.moveItem(id, dest)).optString("path")
+        notifyMedia(listOf(path))
+        path
+    }
+
+    suspend fun rename(id: String, name: String) = withContext(Dispatchers.IO) {
+        val path = parseObject(NativeCore.renameItem(id, name)).optString("path")
+        notifyMedia(listOf(path))
+        path
+    }
+
+    suspend fun stories() = withContext(Dispatchers.IO) {
+        parseStories(NativeCore.stories(System.currentTimeMillis()))
+    }
+
+    suspend fun storyItems(ids: List<String>) = withContext(Dispatchers.IO) {
+        parseItems(NativeCore.storyItems(idsJson(ids)))
+    }
+
+    suspend fun audioFolders() = withContext(Dispatchers.IO) { parseFolders(NativeCore.audioFolders()) }
+
+    suspend fun setFolderStories(path: String, enabled: Boolean) = withContext(Dispatchers.IO) {
+        parseObject(NativeCore.setFolderStories(path, enabled))
+    }
+
+    suspend fun setTrackStories(id: String, enabled: Boolean) = withContext(Dispatchers.IO) {
+        parseObject(NativeCore.setTrackStories(id, enabled))
+    }
+
+    suspend fun trackStoryEnabled(id: String) = withContext(Dispatchers.IO) {
+        parseObject(NativeCore.trackStoryEnabled(id))
+    }
+
+    suspend fun ingestFaces(payload: String) = withContext(Dispatchers.IO) {
+        parseObject(NativeCore.ingestFaces(payload))
+    }
+
+    suspend fun people() = withContext(Dispatchers.IO) { parsePeople(NativeCore.people()) }
+
+    suspend fun personItems(id: String) = withContext(Dispatchers.IO) { parseItems(NativeCore.personItems(id)) }
+
+    suspend fun namePerson(id: String, name: String) = withContext(Dispatchers.IO) {
+        parseObject(NativeCore.namePerson(id, name))
+    }
+
+    suspend fun hidePerson(id: String, hidden: Boolean) = withContext(Dispatchers.IO) {
+        parseObject(NativeCore.hidePerson(id, hidden))
+    }
+
+    suspend fun mergePeople(ids: Collection<String>) = withContext(Dispatchers.IO) {
+        parseObject(NativeCore.mergePeople(idsJson(ids)))
+    }
+
+    suspend fun splitMedia(personId: String, ids: Collection<String>) = withContext(Dispatchers.IO) {
+        parseObject(NativeCore.splitMedia(personId, idsJson(ids)))
+    }
+
+    suspend fun pendingFaces(limit: Int = 12) = withContext(Dispatchers.IO) {
+        parseObject(NativeCore.pendingFaces(limit))
+    }
+
+    fun notifyMedia(paths: List<String>) {
+        if (paths.isNotEmpty()) {
+            MediaScannerConnection.scanFile(context, paths.toTypedArray(), null, null)
+        }
+    }
+}

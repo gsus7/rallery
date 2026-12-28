@@ -1,0 +1,182 @@
+package com.winegrower.rallery.core
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class MediaItem(
+    val id: String,
+    val mediaId: Long,
+    val path: String,
+    val uri: String,
+    val name: String,
+    val mime: String,
+    val kind: String,
+    val size: Long,
+    val mtime: Long,
+    val taken: Long,
+    val width: Int,
+    val height: Int,
+    val durationMs: Long,
+    val lat: Double?,
+    val lon: Double?,
+    val bucket: String,
+    val bucketPath: String,
+    val favorite: Boolean,
+    val hidden: Boolean,
+    val trashed: Boolean,
+    val trashPath: String,
+    val originalPath: String,
+)
+
+data class FolderItem(
+    val path: String,
+    val name: String,
+    val count: Int,
+    val coverId: String,
+    val coverPath: String,
+    val storiesEnabled: Boolean = true,
+)
+
+data class StoryItem(
+    val id: String,
+    val title: String,
+    val coverId: String,
+    val coverPath: String,
+    val count: Int,
+    val itemIds: List<String>,
+    val musicId: String?,
+    val musicPath: String?,
+)
+
+data class PersonItem(
+    val id: String,
+    val name: String,
+    val named: Boolean,
+    val hidden: Boolean,
+    val count: Int,
+    val coverId: String,
+    val coverPath: String,
+)
+
+data class Page(val total: Int, val items: List<MediaItem>)
+
+fun JSONObject.optStringOrEmpty(key: String): String =
+    if (isNull(key)) "" else optString(key)
+
+fun JSONObject.toMediaItem(): MediaItem = MediaItem(
+    id = optString("id"),
+    mediaId = optLong("mediaId"),
+    path = optString("path"),
+    uri = optStringOrEmpty("uri"),
+    name = optString("name"),
+    mime = optStringOrEmpty("mime"),
+    kind = optString("kind"),
+    size = optLong("size"),
+    mtime = optLong("mtime"),
+    taken = optLong("taken"),
+    width = optInt("width"),
+    height = optInt("height"),
+    durationMs = optLong("durationMs"),
+    lat = if (isNull("lat")) null else optDouble("lat"),
+    lon = if (isNull("lon")) null else optDouble("lon"),
+    bucket = optStringOrEmpty("bucket"),
+    bucketPath = optStringOrEmpty("bucketPath"),
+    favorite = optBoolean("favorite"),
+    hidden = optBoolean("hidden"),
+    trashed = optBoolean("trashed"),
+    trashPath = optStringOrEmpty("trashPath"),
+    originalPath = optStringOrEmpty("originalPath"),
+)
+
+fun parseObject(raw: String): JSONObject {
+    val obj = JSONObject(raw)
+    if (obj.has("error")) error(obj.getString("error"))
+    return obj
+}
+
+fun parsePage(raw: String): Page {
+    val obj = parseObject(raw)
+    val arr = obj.optJSONArray("items") ?: JSONArray()
+    val items = buildList {
+        for (i in 0 until arr.length()) add(arr.getJSONObject(i).toMediaItem())
+    }
+    return Page(obj.optInt("total", items.size), items)
+}
+
+fun parseItems(raw: String): List<MediaItem> {
+    val obj = parseObject(raw)
+    val arr = obj.optJSONArray("items") ?: JSONArray()
+    return buildList {
+        for (i in 0 until arr.length()) add(arr.getJSONObject(i).toMediaItem())
+    }
+}
+
+fun parseFolders(raw: String): List<FolderItem> {
+    val obj = parseObject(raw)
+    val arr = obj.optJSONArray("folders") ?: JSONArray()
+    return buildList {
+        for (i in 0 until arr.length()) {
+            val f = arr.getJSONObject(i)
+            add(
+                FolderItem(
+                    path = f.optString("path"),
+                    name = f.optString("name"),
+                    count = f.optInt("count"),
+                    coverId = f.optStringOrEmpty("coverId"),
+                    coverPath = f.optStringOrEmpty("coverPath"),
+                    storiesEnabled = f.optBoolean("storiesEnabled", true),
+                ),
+            )
+        }
+    }
+}
+
+fun parseStories(raw: String): List<StoryItem> {
+    val obj = parseObject(raw)
+    val arr = obj.optJSONArray("stories") ?: JSONArray()
+    return buildList {
+        for (i in 0 until arr.length()) {
+            val s = arr.getJSONObject(i)
+            val ids = s.optJSONArray("itemIds") ?: JSONArray()
+            add(
+                StoryItem(
+                    id = s.optString("id"),
+                    title = s.optString("title"),
+                    coverId = s.optString("coverId"),
+                    coverPath = s.optString("coverPath"),
+                    count = s.optInt("count"),
+                    itemIds = buildList { for (j in 0 until ids.length()) add(ids.getString(j)) },
+                    musicId = if (s.isNull("musicId")) null else s.optString("musicId"),
+                    musicPath = if (s.isNull("musicPath")) null else s.optString("musicPath"),
+                ),
+            )
+        }
+    }
+}
+
+fun parsePeople(raw: String): List<PersonItem> {
+    val obj = parseObject(raw)
+    val arr = obj.optJSONArray("people") ?: JSONArray()
+    return buildList {
+        for (i in 0 until arr.length()) {
+            val p = arr.getJSONObject(i)
+            add(
+                PersonItem(
+                    id = p.optString("id"),
+                    name = p.optString("name"),
+                    named = p.optBoolean("named"),
+                    hidden = p.optBoolean("hidden"),
+                    count = p.optInt("count"),
+                    coverId = p.optStringOrEmpty("coverId"),
+                    coverPath = p.optStringOrEmpty("coverPath"),
+                ),
+            )
+        }
+    }
+}
+
+fun idsJson(ids: Collection<String>): String {
+    val arr = JSONArray()
+    ids.forEach { arr.put(it) }
+    return arr.toString()
+}

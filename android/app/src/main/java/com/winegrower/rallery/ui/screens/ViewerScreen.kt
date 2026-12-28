@@ -1,0 +1,212 @@
+package com.winegrower.rallery.ui.screens
+
+import android.os.Environment
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.MediaItem as Media3Item
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
+import coil.imageLoader
+import com.winegrower.rallery.core.MediaItem
+import com.winegrower.rallery.core.thumbRequest
+import com.winegrower.rallery.ui.AppViewModel
+import com.winegrower.rallery.ui.MediaActions
+import com.winegrower.rallery.ui.Screen
+import com.winegrower.rallery.ui.ZoomableImage
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@Composable
+fun ViewerScreen(vm: AppViewModel, screen: Screen.Viewer) {
+    val items by remember(vm, screen) {
+        derivedStateOf {
+            val byId = HashMap<String, MediaItem>()
+            for (list in listOf(vm.photos, vm.videos, vm.favorites, vm.hidden)) {
+                for (entry in list) byId.putIfAbsent(entry.id, entry)
+            }
+            screen.ids.mapNotNull { byId[it] }
+        }
+    }
+    if (items.isEmpty()) {
+        Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) { Text("Нет файла") }
+        return
+    }
+    val pager = rememberPagerState(initialPage = screen.index.coerceIn(0, items.lastIndex), pageCount = { items.size })
+    var chrome by remember { mutableStateOf(true) }
+    var menu by remember { mutableStateOf(false) }
+    var info by remember { mutableStateOf(false) }
+    var rename by remember { mutableStateOf(false) }
+    var dest by remember { mutableStateOf<String?>(null) }
+    val item = items[pager.currentPage.coerceAtMost(items.lastIndex)]
+    val context = LocalContext.current
+
+    // Warm up thumbnails beyond the composed neighbours so fast swiping never lands on a black page.
+    LaunchedEffect(pager.currentPage) {
+        for (distance in 2..4) {
+            for (page in listOf(pager.currentPage + distance, pager.currentPage - distance)) {
+                items.getOrNull(page)?.let { context.imageLoader.enqueue(thumbRequest(context, it)) }
+            }
+        }
+    }
+
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        HorizontalPager(pager, Modifier.fillMaxSize(), beyondViewportPageCount = 1) { page ->
+            val current = items.getOrNull(page) ?: return@HorizontalPager
+            // Neighbouring pages are composed ahead of time: only the settled one may own a player.
+            if (current.kind == "video" && page == pager.settledPage) {
+                VideoPane(current.path)
+            } else {
+                ZoomableImage(current, active = page == pager.settledPage) { chrome = !chrome }
+            }
+        }
+        if (chrome) {
+            Column(Modifier.fillMaxSize()) {
+                Row(Modifier.fillMaxWidth().background(Color(0x88000000)).statusBarsPadding().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { vm.back() }) { Text("Назад", color = Color.White) }
+                    Text(item.name, color = Color.White, modifier = Modifier.weight(1f), maxLines = 1)
+                    IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, null, tint = Color.White) }
+                    DropdownMenu(menu, { menu = false }) {
+                        DropdownMenuItem({ Text("Информация") }, { menu = false; info = true })
+                        DropdownMenuItem({ Text("Использовать как обои") }, { menu = false; MediaActions.setWallpaper(context, item) })
+                        DropdownMenuItem({ Text("Фото контакта") }, { menu = false; MediaActions.setContactPhoto(context, item) })
+                        DropdownMenuItem({ Text("Копировать") }, { menu = false; dest = "copy" })
+                        DropdownMenuItem({ Text("Переместить") }, { menu = false; dest = "move" })
+                        DropdownMenuItem({ Text("Переименовать") }, { menu = false; rename = true })
+                        DropdownMenuItem({ Text("Слайдшоу") }, {
+                            menu = false
+                            vm.open(Screen.Story(com.winegrower.rallery.core.StoryItem("slideshow", "Слайдшоу", item.id, item.path, items.size, items.map { it.id }, null, null)))
+                        })
+                        DropdownMenuItem({ Text("Печать") }, { menu = false; MediaActions.printImage(context, item) })
+                        DropdownMenuItem({ Text(if (item.hidden) "Показать" else "Скрыть") }, { menu = false; vm.hide(listOf(item.id), !item.hidden) })
+                        DropdownMenuItem({ Text("Открыть через…") }, { menu = false; MediaActions.openWith(context, item) })
+                    }
+                }
+                Box(Modifier.weight(1f))
+                Row(
+                    Modifier.fillMaxWidth().background(Color(0x88000000)).navigationBarsPadding().padding(8.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                ) {
+                    IconButton(onClick = { vm.favorite(listOf(item.id), !item.favorite) }) {
+                        Icon(if (item.favorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder, null, tint = Color.White)
+                    }
+                    IconButton(onClick = { MediaActions.share(context, listOf(item)) }) { Icon(Icons.Filled.Share, null, tint = Color.White) }
+                    IconButton(onClick = { vm.open(Screen.Editor(item)) }) { Icon(Icons.Filled.Edit, null, tint = Color.White) }
+                    IconButton(onClick = { vm.trash(listOf(item.id)); vm.back() }) { Icon(Icons.Filled.Delete, null, tint = Color.White) }
+                }
+            }
+        }
+    }
+
+    if (info) InfoDialog(item) { info = false }
+    if (rename) RenameDialog(item.name, { rename = false }) { vm.rename(item.id, it); rename = false }
+    dest?.let { mode ->
+        DestDialog(mode, { dest = null }) { folder ->
+            if (mode == "copy") vm.copy(item.id, folder) else vm.move(item.id, folder)
+            dest = null
+        }
+    }
+}
+
+@Composable
+private fun VideoPane(path: String) {
+    val context = LocalContext.current
+    val player = remember(path) {
+        ExoPlayer.Builder(context).build().apply {
+            setMediaItem(Media3Item.fromUri(path))
+            prepare()
+            playWhenReady = true
+        }
+    }
+    androidx.compose.runtime.DisposableEffect(player) { onDispose { player.release() } }
+    AndroidView(factory = { PlayerView(it).apply { this.player = player } }, modifier = Modifier.fillMaxSize())
+}
+
+@Composable
+private fun InfoDialog(item: MediaItem, onClose: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onClose,
+        confirmButton = { TextButton(onClick = onClose) { Text("Закрыть") } },
+        title = { Text("Информация") },
+        text = {
+            Text(
+                listOf(
+                    "Имя: ${item.name}",
+                    "Путь: ${item.path}",
+                    "Тип: ${item.mime}",
+                    "Размер: ${item.size} байт",
+                    "Снято: ${SimpleDateFormat("d MMMM yyyy, HH:mm", Locale("ru")).format(Date(item.taken))}",
+                    "Разрешение: ${item.width}×${item.height}",
+                    if (item.durationMs > 0) "Длительность: ${item.durationMs / 1000} с" else "",
+                    if (item.lat != null) "GPS: ${item.lat}, ${item.lon}" else "",
+                    "Папка: ${item.bucket}",
+                ).filter { it.isNotBlank() }.joinToString("\n"),
+            )
+        },
+    )
+}
+
+@Composable
+private fun RenameDialog(current: String, onClose: () -> Unit, onOk: (String) -> Unit) {
+    var name by remember { mutableStateOf(current) }
+    AlertDialog(
+        onDismissRequest = onClose,
+        confirmButton = { TextButton(onClick = { onOk(name) }) { Text("Сохранить") } },
+        dismissButton = { TextButton(onClick = onClose) { Text("Отмена") } },
+        title = { Text("Переименовать") },
+        text = { OutlinedTextField(name, { name = it }, singleLine = true) },
+    )
+}
+
+@Composable
+fun DestDialog(mode: String, onClose: () -> Unit, onOk: (String) -> Unit) {
+    var path by remember {
+        mutableStateOf(File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "Rallery").absolutePath)
+    }
+    AlertDialog(
+        onDismissRequest = onClose,
+        confirmButton = { TextButton(onClick = { onOk(path) }) { Text(if (mode == "copy") "Копировать" else "Переместить") } },
+        dismissButton = { TextButton(onClick = onClose) { Text("Отмена") } },
+        title = { Text("Папка назначения") },
+        text = { OutlinedTextField(path, { path = it }, singleLine = true) },
+    )
+}

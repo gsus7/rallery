@@ -1,0 +1,293 @@
+package com.winegrower.rallery.ui
+
+import android.app.Application
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.os.IBinder
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.winegrower.rallery.audio.AudioPlaybackService
+import com.winegrower.rallery.core.FolderItem
+import com.winegrower.rallery.core.MediaItem
+import com.winegrower.rallery.core.MediaRepository
+import com.winegrower.rallery.core.PersonItem
+import com.winegrower.rallery.core.StoryItem
+import com.winegrower.rallery.core.optStringOrEmpty
+import com.winegrower.rallery.faces.FaceIndexer
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+/** One opened overlay; [id] keys its saved UI state such as scroll position. */
+data class StackEntry(val id: Long, val screen: Screen)
+
+sealed interface Screen {
+    data object Photos : Screen
+    data object Videos : Screen
+    data object Documents : Screen
+    data object Audio : Screen
+    data object Trash : Screen
+    data object People : Screen
+    data object Hidden : Screen
+    data object Favorites : Screen
+    data class Folder(val kind: String, val path: String, val name: String) : Screen
+    data class Viewer(val ids: List<String>, val index: Int) : Screen
+    data class Story(val story: StoryItem) : Screen
+    data class Document(val item: MediaItem) : Screen
+    data class Editor(val item: MediaItem) : Screen
+    data class Person(val person: PersonItem) : Screen
+    data object Equalizer : Screen
+}
+
+class AppViewModel(app: Application) : AndroidViewModel(app) {
+    val repo = MediaRepository(app)
+    private val indexer = FaceIndexer(app, repo)
+
+    var tab by mutableStateOf<Screen>(Screen.Photos)
+        private set
+    var stack by mutableStateOf<List<StackEntry>>(emptyList())
+        private set
+    val overlay: Screen? get() = stack.lastOrNull()?.screen
+    // Starts from the clock so ids never match state saved by a previous process.
+    private var nextEntryId = System.currentTimeMillis()
+    var dataVersion by mutableIntStateOf(0)
+        private set
+    var scanning by mutableStateOf(false)
+        private set
+    var scanMessage by mutableStateOf("Загрузка…")
+        private set
+    var query by mutableStateOf("")
+    var photos by mutableStateOf<List<MediaItem>>(emptyList())
+        private set
+    var videos by mutableStateOf<List<MediaItem>>(emptyList())
+        private set
+    var documents by mutableStateOf<List<MediaItem>>(emptyList())
+        private set
+    var audio by mutableStateOf<List<MediaItem>>(emptyList())
+        private set
+    var stories by mutableStateOf<List<StoryItem>>(emptyList())
+        private set
+    var people by mutableStateOf<List<PersonItem>>(emptyList())
+        private set
+    var audioFolders by mutableStateOf<List<FolderItem>>(emptyList())
+        private set
+    var trash by mutableStateOf<List<MediaItem>>(emptyList())
+        private set
+    var hidden by mutableStateOf<List<MediaItem>>(emptyList())
+        private set
+    var favorites by mutableStateOf<List<MediaItem>>(emptyList())
+        private set
+    var nowPlaying by mutableStateOf<MediaItem?>(null)
+        private set
+    var faceStatus by mutableStateOf("")
+        private set
+    private val messageQueue = Channel<String>(Channel.BUFFERED)
+    val messages = messageQueue.receiveAsFlow()
+    private var refreshJob: Job? = null
+    private var searchJob: Job? = null
+
+    var audioService by mutableStateOf<AudioPlaybackService?>(null)
+        private set
+    private var faceJob: Job? = null
+    private val connection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            val bound = (service as AudioPlaybackService.LocalBinder).service()
+            audioService = bound
+            nowPlaying?.let { bound.play(it.path, it.name) }
+        }
+        override fun onServiceDisconnected(name: ComponentName?) {
+            audioService = null
+        }
+    }
+
+    init {
+        val ctx = getApplication<Application>()
+        ctx.bindService(Intent(ctx, AudioPlaybackService::class.java), connection, Context.BIND_AUTO_CREATE)
+        viewModelScope.launch {
+            runCatching { repo.setup() }
+                .onSuccess { result -> result.optStringOrEmpty("warning").takeIf { it.isNotBlank() }?.let(::notify) }
+                .onFailure { notify("Не удалось открыть базу: ${it.message}") }
+            // Show the saved library right away; the scan then brings it up to date.
+            refresh().join()
+            startScan()
+        }
+    }
+
+    fun selectTab(screen: Screen) {
+        stack = emptyList()
+        tab = screen
+    }
+
+    fun open(screen: Screen) {
+        stack = stack + StackEntry(nextEntryId++, screen)
+    }
+
+    fun back(): Boolean {
+        if (stack.isEmpty()) return false
+        stack = stack.dropLast(1)
+        return true
+    }
+
+    fun notify(message: String) {
+        messageQueue.trySend(message)
+    }
+
+    fun search(text: String) {
+        query = text
+        searchJob?.cancel()
+        searchJob = viewModelScope.launch {
+            delay(200)
+            refresh()
+        }
+    }
+
+    fun startScan() {
+        viewModelScope.launch {
+            scanning = true
+            scanMessage = "Сканирование медиатеки…"
+            runCatching {
+                repo.rescan()
+                refresh().join()
+            }.onFailure { notify(it.message ?: "Ошибка сканирования") }
+            scanning = false
+            startFaceIndex()
+        }
+    }
+
+    /** Reloads every list; a newer call replaces one still in flight. */
+    private fun refresh(): Job {
+        refreshJob?.cancel()
+        return viewModelScope.launch {
+            try {
+                refreshAll()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                notify(e.message ?: "Не удалось прочитать библиотеку")
+            }
+        }.also { refreshJob = it }
+    }
+
+    private suspend fun refreshAll() {
+        photos = repo.list("image", query).items
+        videos = repo.list("video", query).items
+        documents = repo.list("document", query).items
+        audio = repo.list("audio", query).items
+        stories = runCatching { repo.stories() }.getOrDefault(emptyList())
+        people = runCatching { repo.people() }.getOrDefault(emptyList())
+        audioFolders = runCatching { repo.audioFolders() }.getOrDefault(emptyList())
+        trash = runCatching { repo.trashList() }.getOrDefault(emptyList())
+        hidden = runCatching { repo.hiddenItems() }.getOrDefault(emptyList())
+        favorites = runCatching { repo.favorites() }.getOrDefault(emptyList())
+        dataVersion++
+    }
+
+    private suspend fun refreshMusic() {
+        audioFolders = repo.audioFolders()
+        stories = repo.stories()
+    }
+
+    private suspend fun refreshPeople() {
+        people = repo.people()
+        dataVersion++
+    }
+
+    /** Updates the flag in the loaded lists instead of reading the whole library again. */
+    private suspend fun applyFavorite(ids: Collection<String>, value: Boolean) {
+        if (refreshJob?.isActive == true) {
+            refresh()
+            return
+        }
+        val changed = ids.toSet()
+        fun patch(list: List<MediaItem>) = list.map { if (it.id in changed) it.copy(favorite = value) else it }
+        photos = patch(photos)
+        videos = patch(videos)
+        documents = patch(documents)
+        audio = patch(audio)
+        hidden = patch(hidden)
+        favorites = repo.favorites()
+        dataVersion++
+    }
+
+    fun trash(ids: Collection<String>) = act("В корзине") { repo.trash(ids) }
+    fun restore(ids: Collection<String>) = act("Восстановлено") { repo.restore(ids) }
+    fun deleteForever(ids: Collection<String>) = act("Удалено") { repo.deleteForever(ids) }
+    fun emptyTrash() = act("Корзина очищена") { repo.emptyTrash() }
+    fun favorite(ids: Collection<String>, value: Boolean) = act(if (value) "В избранном" else "Убрано из избранного", { applyFavorite(ids, value) }) {
+        repo.setFavorite(ids, value)
+    }
+    fun hide(ids: Collection<String>, value: Boolean) = act(if (value) "Скрыто" else "Показано") {
+        repo.setHidden(ids, value)
+    }
+    fun rename(id: String, name: String) = act("Переименовано") { repo.rename(id, name) }
+    fun move(id: String, dest: String) = act("Перемещено") { repo.move(id, dest) }
+    fun copy(id: String, dest: String) = act("Скопировано") { repo.copy(id, dest) }
+    fun setFolderStories(path: String, enabled: Boolean) = act(null, ::refreshMusic) { repo.setFolderStories(path, enabled) }
+    fun setTrackStories(id: String, enabled: Boolean) = act(null, ::refreshMusic) { repo.setTrackStories(id, enabled) }
+    fun namePerson(id: String, name: String) = act("Имя сохранено", ::refreshPeople) { repo.namePerson(id, name) }
+    fun hidePerson(id: String, hidden: Boolean) = act(null, ::refreshPeople) { repo.hidePerson(id, hidden) }
+    fun mergePeople(ids: Collection<String>) = act("Объединено", ::refreshPeople) { repo.mergePeople(ids) }
+    fun splitMedia(personId: String, ids: Collection<String>) = act("Отделено в нового человека", ::refreshPeople) {
+        repo.splitMedia(personId, ids)
+    }
+
+    fun playAudio(item: MediaItem) {
+        nowPlaying = item
+        val ctx = getApplication<Application>()
+        ctx.startForegroundService(
+            Intent(ctx, AudioPlaybackService::class.java).putExtra(AudioPlaybackService.EXTRA_TITLE, item.name),
+        )
+        audioService?.play(item.path, item.name)
+    }
+
+    private fun startFaceIndex() {
+        faceJob?.cancel()
+        faceJob = viewModelScope.launch(Dispatchers.Default) {
+            while (isActive) {
+                // Leave the CPU and storage to photo decoding while the user is swiping.
+                while (overlay is Screen.Viewer || overlay is Screen.Story) delay(500)
+                val n = runCatching { indexer.indexBatch(8) }.getOrDefault(0)
+                if (n == 0) {
+                    faceStatus = "Лица проиндексированы"
+                    people = runCatching { repo.people() }.getOrDefault(emptyList())
+                    break
+                }
+                faceStatus = "Индексация лиц…"
+                people = runCatching { repo.people() }.getOrDefault(emptyList())
+                delay(50)
+            }
+        }
+    }
+
+    private fun act(ok: String?, reload: suspend () -> Unit = { refresh() }, block: suspend () -> Unit) {
+        viewModelScope.launch {
+            runCatching {
+                block()
+                reload()
+            }
+                .onSuccess { if (ok != null) notify(ok) }
+                .onFailure {
+                    // Part of the work may have been done: show the actual state.
+                    refresh()
+                    notify(it.message ?: "Ошибка")
+                }
+        }
+    }
+
+    override fun onCleared() {
+        indexer.close()
+        runCatching { getApplication<Application>().unbindService(connection) }
+        super.onCleared()
+    }
+}

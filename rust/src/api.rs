@@ -1,0 +1,681 @@
+//! JSON-in/JSON-out API used by JNI. Every call returns a payload or `{"error":"..."}`.
+
+use crate::catalog::{self, item_json, Catalog, MediaItem};
+use crate::faces::{self, FaceDb};
+use crate::prefs::MusicPrefs;
+use crate::store::{self, Store};
+use crate::stories;
+use serde_json::{json, Value};
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub type ApiResult = Result<Value, String>;
+
+struct State {
+    store: Store,
+    catalog: Catalog,
+    prefs: MusicPrefs,
+    faces: FaceDb,
+}
+
+static STATE: Mutex<Option<State>> = Mutex::new(None);
+
+fn lock() -> MutexGuard<'static, Option<State>> {
+    STATE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn state_mut() -> Result<MutexGuard<'static, Option<State>>, String> {
+    let guard = lock();
+    if guard.is_none() {
+        return Err("core is not set up".into());
+    }
+    Ok(guard)
+}
+
+pub fn run<F: FnOnce() -> ApiResult>(f: F) -> String {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(Ok(value)) => value.to_string(),
+        Ok(Err(message)) => json!({ "error": message }).to_string(),
+        Err(panic) => {
+            let message = panic
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| panic.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "unknown".into());
+            json!({ "error": format!("native panic: {message}") }).to_string()
+        }
+    }
+}
+
+pub fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+impl State {
+    fn save_items(&self, ids: &[String]) -> Result<(), String> {
+        self.store.save_items(ids.iter().filter_map(|id| self.catalog.get(id)), &[])
+    }
+
+    /// Applies an edit to people and stores only those that changed.
+    fn edit_people<T>(&mut self, edit: impl FnOnce(&mut FaceDb) -> Result<T, String>) -> Result<T, String> {
+        let before = self.faces.people.clone();
+        let result = edit(&mut self.faces)?;
+        self.store.save_people(&before, &self.faces.people)?;
+        Ok(result)
+    }
+}
+
+pub fn setup(data_dir: &str) -> ApiResult {
+    let mut guard = lock();
+    // Close the previous connection first: setup may run again in the same process.
+    *guard = None;
+    let loaded = store::open(Path::new(data_dir))?;
+    let count = loaded.catalog.items.len();
+    *guard = Some(State {
+        store: loaded.store,
+        catalog: loaded.catalog,
+        prefs: loaded.prefs,
+        faces: loaded.faces,
+    });
+    Ok(json!({ "ok": true, "cached": count, "warning": loaded.warning }))
+}
+
+pub fn ingest_catalog(payload: &str) -> ApiResult {
+    let scanned = catalog::parse_scan(payload)?;
+    let mut guard = state_mut()?;
+    let state = guard.as_mut().unwrap();
+    let diff = state.catalog.ingest(scanned);
+    state
+        .store
+        .save_items(diff.changed.iter().filter_map(|id| state.catalog.get(id)), &diff.removed)?;
+    // A missing backup must not break the scan itself.
+    let _ = state.store.backup_if_stale();
+    Ok(json!({ "ok": true, "count": state.catalog.items.len() }))
+}
+
+pub fn list_items(kind: &str, query: &str, offset: i32, limit: i32, include_hidden: bool) -> ApiResult {
+    let guard = state_mut()?;
+    let state = guard.as_ref().unwrap();
+    let kind = if kind.is_empty() { None } else { Some(kind) };
+    let items = state.catalog.visible(kind, query, include_hidden);
+    Ok(Catalog::page(&items, offset.max(0) as usize, limit.max(0) as usize))
+}
+
+pub fn folders(kind: &str) -> ApiResult {
+    let guard = state_mut()?;
+    Ok(guard.as_ref().unwrap().catalog.folders(kind))
+}
+
+pub fn folder_items(bucket_path: &str, kind: &str, offset: i32, limit: i32) -> ApiResult {
+    let guard = state_mut()?;
+    let items = guard.as_ref().unwrap().catalog.folder_items(bucket_path, kind);
+    Ok(Catalog::page(&items, offset.max(0) as usize, limit.max(0) as usize))
+}
+
+pub fn item(id: &str) -> ApiResult {
+    let guard = state_mut()?;
+    let item = guard
+        .as_ref()
+        .unwrap()
+        .catalog
+        .get(id)
+        .ok_or_else(|| "item not found".to_string())?;
+    Ok(item_json(item))
+}
+
+fn parse_ids(ids_json: &str) -> Result<Vec<String>, String> {
+    serde_json::from_str(ids_json).map_err(|e| format!("bad ids: {e}"))
+}
+
+pub fn set_favorite(ids_json: &str, favorite: bool) -> ApiResult {
+    let ids = parse_ids(ids_json)?;
+    let mut guard = state_mut()?;
+    let state = guard.as_mut().unwrap();
+    for id in &ids {
+        if let Some(item) = state.catalog.get_mut(id) {
+            item.favorite = favorite;
+        }
+    }
+    state.save_items(&ids)?;
+    Ok(json!({ "ok": true }))
+}
+
+pub fn set_hidden(ids_json: &str, hidden: bool) -> ApiResult {
+    let ids = parse_ids(ids_json)?;
+    let mut guard = state_mut()?;
+    let state = guard.as_mut().unwrap();
+    for id in &ids {
+        if let Some(item) = state.catalog.get_mut(id) {
+            item.hidden = hidden;
+        }
+    }
+    state.save_items(&ids)?;
+    Ok(json!({ "ok": true }))
+}
+
+pub fn trash(ids_json: &str, trash_dir: &str) -> ApiResult {
+    let ids = parse_ids(ids_json)?;
+    fs::create_dir_all(trash_dir).map_err(|e| e.to_string())?;
+    let nomedia = Path::new(trash_dir).join(".nomedia");
+    if !nomedia.exists() {
+        let _ = fs::write(&nomedia, b"");
+    }
+    let mut guard = state_mut()?;
+    let state = guard.as_mut().unwrap();
+    let mut moved = Vec::new();
+    for id in ids {
+        let Some(item) = state.catalog.get(&id).cloned() else { continue };
+        if item.trashed {
+            continue;
+        }
+        let ext = Path::new(&item.path)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("");
+        let file_name = if ext.is_empty() {
+            id.replace(':', "_")
+        } else {
+            format!("{}.{ext}", id.replace(':', "_"))
+        };
+        let dest = Path::new(trash_dir).join(&file_name);
+        move_file(&item.path, dest.to_str().unwrap_or(""))?;
+        if let Some(live) = state.catalog.get_mut(&id) {
+            live.trashed = true;
+            live.original_path = item.path.clone();
+            live.trash_path = dest.to_string_lossy().into_owned();
+            live.path = live.trash_path.clone();
+            live.mtime = now_ms();
+            moved.push(item.path);
+        }
+        // Saved per file: a later failure must not lose the origin of an already moved one.
+        state.save_items(&[id])?;
+    }
+    Ok(json!({ "ok": true, "moved": moved }))
+}
+
+pub fn restore(ids_json: &str) -> ApiResult {
+    let ids = parse_ids(ids_json)?;
+    let mut guard = state_mut()?;
+    let state = guard.as_mut().unwrap();
+    let mut restored = Vec::new();
+    for id in ids {
+        let Some(item) = state.catalog.get(&id).cloned() else { continue };
+        if !item.trashed {
+            continue;
+        }
+        let mut dest = PathBuf::from(&item.original_path);
+        if dest.exists() {
+            dest = unique_path(&dest);
+        }
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        move_file(&item.trash_path, dest.to_str().unwrap_or(""))?;
+        if let Some(live) = state.catalog.get_mut(&id) {
+            live.trashed = false;
+            live.path = dest.to_string_lossy().into_owned();
+            live.trash_path.clear();
+            restored.push(live.path.clone());
+        }
+        state.save_items(&[id])?;
+    }
+    Ok(json!({ "ok": true, "restored": restored }))
+}
+
+pub fn delete_forever(ids_json: &str) -> ApiResult {
+    let ids = parse_ids(ids_json)?;
+    let mut guard = state_mut()?;
+    let state = guard.as_mut().unwrap();
+    let mut removed = HashSet::new();
+    let mut failed = 0;
+    for id in ids {
+        let Some(item) = state.catalog.get(&id) else { continue };
+        let path = if item.trashed && !item.trash_path.is_empty() { &item.trash_path } else { &item.path };
+        match fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => failed += 1,
+            _ => {
+                removed.insert(id);
+            }
+        }
+    }
+    state.catalog.items.retain(|i| !removed.contains(&i.id));
+    state.catalog.rebuild_index();
+    state.store.save_items(std::iter::empty(), &removed.into_iter().collect::<Vec<_>>())?;
+    if failed > 0 {
+        return Err(format!("Не удалось удалить файлов: {failed}"));
+    }
+    Ok(json!({ "ok": true }))
+}
+
+pub fn empty_trash() -> ApiResult {
+    let mut guard = state_mut()?;
+    let state = guard.as_mut().unwrap();
+    let ids: Vec<String> = state
+        .catalog
+        .items
+        .iter()
+        .filter(|i| i.trashed)
+        .map(|i| i.id.clone())
+        .collect();
+    drop(guard);
+    delete_forever(&serde_json::to_string(&ids).unwrap())
+}
+
+pub fn trash_list() -> ApiResult {
+    let guard = state_mut()?;
+    Ok(guard.as_ref().unwrap().catalog.trash_list())
+}
+
+pub fn copy_item(id: &str, dest_dir: &str) -> ApiResult {
+    relocate(id, dest_dir, false)
+}
+
+pub fn move_item(id: &str, dest_dir: &str) -> ApiResult {
+    relocate(id, dest_dir, true)
+}
+
+fn relocate(id: &str, dest_dir: &str, moving: bool) -> ApiResult {
+    let mut guard = state_mut()?;
+    let state = guard.as_mut().unwrap();
+    let item = state.catalog.get(id).cloned().ok_or("item not found")?;
+    fs::create_dir_all(dest_dir).map_err(|e| e.to_string())?;
+    let dest = unique_path(&Path::new(dest_dir).join(&item.name));
+    let saved_id = if moving {
+        move_file(&item.path, dest.to_str().unwrap_or(""))?;
+        if let Some(live) = state.catalog.get_mut(id) {
+            live.path = dest.to_string_lossy().into_owned();
+            live.bucket_path = dest_dir.to_string();
+            live.bucket = catalog::folder_name(&live.path);
+            live.original_path = live.path.clone();
+        }
+        id.to_string()
+    } else {
+        fs::copy(&item.path, &dest).map_err(|e| e.to_string())?;
+        let mut copy = item.clone();
+        copy.id = format!("{}:copy:{}", item.id, now_ms());
+        copy.path = dest.to_string_lossy().into_owned();
+        copy.original_path = copy.path.clone();
+        copy.bucket_path = dest_dir.to_string();
+        copy.media_id = 0;
+        let copy_id = copy.id.clone();
+        state.catalog.items.push(copy);
+        state.catalog.rebuild_index();
+        copy_id
+    };
+    state.save_items(&[saved_id])?;
+    Ok(json!({ "ok": true, "path": dest.to_string_lossy() }))
+}
+
+pub fn rename_item(id: &str, new_name: &str) -> ApiResult {
+    let new_name = new_name.trim();
+    if new_name.is_empty() || new_name.contains('/') || new_name == "." || new_name == ".." {
+        return Err("Недопустимое имя файла".into());
+    }
+    let mut guard = state_mut()?;
+    let state = guard.as_mut().unwrap();
+    let item = state.catalog.get(id).cloned().ok_or("item not found")?;
+    let dest = Path::new(&item.path)
+        .parent()
+        .unwrap_or(Path::new("/"))
+        .join(new_name);
+    if dest.exists() {
+        return Err("file already exists".into());
+    }
+    fs::rename(&item.path, &dest).map_err(|e| e.to_string())?;
+    if let Some(live) = state.catalog.get_mut(id) {
+        live.path = dest.to_string_lossy().into_owned();
+        live.name = new_name.to_string();
+        live.original_path = live.path.clone();
+    }
+    state.save_items(&[id.to_string()])?;
+    Ok(json!({ "ok": true, "path": dest.to_string_lossy() }))
+}
+
+pub fn stories(now_ms_arg: i64) -> ApiResult {
+    let guard = state_mut()?;
+    let state = guard.as_ref().unwrap();
+    let now = if now_ms_arg > 0 { now_ms_arg } else { now_ms() };
+    Ok(stories::generate(&state.catalog, &state.prefs, now))
+}
+
+pub fn story_items(ids_json: &str) -> ApiResult {
+    let ids = parse_ids(ids_json)?;
+    let guard = state_mut()?;
+    let catalog = &guard.as_ref().unwrap().catalog;
+    let items: Vec<Value> = ids
+        .iter()
+        .filter_map(|id| catalog.get(id).map(item_json))
+        .collect();
+    Ok(json!({ "items": items }))
+}
+
+pub fn audio_folders() -> ApiResult {
+    let guard = state_mut()?;
+    let state = guard.as_ref().unwrap();
+    let folders = state.catalog.folders("audio");
+    let mut out = Vec::new();
+    if let Some(arr) = folders["folders"].as_array() {
+        for folder in arr {
+            let path = folder["path"].as_str().unwrap_or("");
+            out.push(json!({
+                "path": path,
+                "name": folder["name"],
+                "count": folder["count"],
+                "coverPath": folder["coverPath"],
+                "storiesEnabled": state.prefs.folder_enabled(path),
+            }));
+        }
+    }
+    Ok(json!({ "folders": out }))
+}
+
+pub fn set_folder_stories(path: &str, enabled: bool) -> ApiResult {
+    let mut guard = state_mut()?;
+    let state = guard.as_mut().unwrap();
+    state.prefs.set_folder(path, enabled);
+    state.store.save_prefs(&state.prefs)?;
+    Ok(json!({ "ok": true }))
+}
+
+pub fn set_track_stories(id: &str, enabled: bool) -> ApiResult {
+    let mut guard = state_mut()?;
+    let state = guard.as_mut().unwrap();
+    state.prefs.set_track(id, enabled);
+    state.store.save_prefs(&state.prefs)?;
+    Ok(json!({ "ok": true }))
+}
+
+pub fn track_story_enabled(id: &str) -> ApiResult {
+    let guard = state_mut()?;
+    let state = guard.as_ref().unwrap();
+    let item = state.catalog.get(id).ok_or("item not found")?;
+    let folder = if item.bucket_path.is_empty() {
+        catalog::parent_dir(&item.path)
+    } else {
+        item.bucket_path.clone()
+    };
+    Ok(json!({
+        "enabled": state.prefs.track_enabled(id, &folder),
+        "folderEnabled": state.prefs.folder_enabled(&folder),
+        "folder": folder,
+    }))
+}
+
+pub fn ingest_faces(payload: &str) -> ApiResult {
+    let batch = faces::parse_batch(payload)?;
+    let mut guard = state_mut()?;
+    let state = guard.as_mut().unwrap();
+    let before = state.faces.people.clone();
+    let count = state.faces.ingest(&batch);
+    state
+        .store
+        .save_faces(&batch.faces, &batch.media_ids, &before, &state.faces.people)?;
+    Ok(json!({ "ok": true, "faces": count, "people": state.faces.people.len() }))
+}
+
+pub fn people() -> ApiResult {
+    let guard = state_mut()?;
+    let state = guard.as_ref().unwrap();
+    Ok(state.faces.people_json(&state.catalog))
+}
+
+pub fn person_items(person_id: &str) -> ApiResult {
+    let guard = state_mut()?;
+    let state = guard.as_ref().unwrap();
+    let ids = state.faces.person_media_ids(person_id);
+    let mut items: Vec<&MediaItem> = ids.iter().filter_map(|id| state.catalog.get(id)).collect();
+    items.sort_by(|a, b| b.taken.cmp(&a.taken).then(a.name.cmp(&b.name)));
+    let items: Vec<Value> = items.into_iter().map(item_json).collect();
+    Ok(json!({ "items": items }))
+}
+
+pub fn name_person(id: &str, name: &str) -> ApiResult {
+    let mut guard = state_mut()?;
+    let state = guard.as_mut().unwrap();
+    state.edit_people(|f| f.name_person(id, name))?;
+    Ok(json!({ "ok": true }))
+}
+
+pub fn hide_person(id: &str, hidden: bool) -> ApiResult {
+    let mut guard = state_mut()?;
+    let state = guard.as_mut().unwrap();
+    state.edit_people(|f| f.hide_person(id, hidden))?;
+    Ok(json!({ "ok": true }))
+}
+
+pub fn merge_people(ids_json: &str) -> ApiResult {
+    let ids = parse_ids(ids_json)?;
+    let mut guard = state_mut()?;
+    let state = guard.as_mut().unwrap();
+    let id = state.edit_people(|f| f.merge(&ids))?;
+    Ok(json!({ "ok": true, "id": id }))
+}
+
+pub fn split_media(person_id: &str, ids_json: &str) -> ApiResult {
+    let ids = parse_ids(ids_json)?;
+    let mut guard = state_mut()?;
+    let state = guard.as_mut().unwrap();
+    let id = state.edit_people(|f| f.split_media(person_id, &ids))?;
+    Ok(json!({ "ok": true, "id": id }))
+}
+
+pub fn faces_for_media(media_id: &str) -> ApiResult {
+    let guard = state_mut()?;
+    Ok(guard.as_ref().unwrap().faces.faces_for_media(media_id))
+}
+
+pub fn pending_faces(limit: i32) -> ApiResult {
+    let guard = state_mut()?;
+    let state = guard.as_ref().unwrap();
+    Ok(state.faces.pending_media_ids(&state.catalog, limit.max(1) as usize))
+}
+
+pub fn hidden_items() -> ApiResult {
+    let guard = state_mut()?;
+    let mut items: Vec<&MediaItem> = guard
+        .as_ref()
+        .unwrap()
+        .catalog
+        .items
+        .iter()
+        .filter(|i| i.hidden && !i.trashed)
+        .collect();
+    items.sort_by(|a, b| b.taken.cmp(&a.taken).then(a.name.cmp(&b.name)));
+    Ok(Catalog::page(&items, 0, usize::MAX))
+}
+
+pub fn favorites(kind: &str) -> ApiResult {
+    let guard = state_mut()?;
+    let mut items: Vec<&MediaItem> = guard
+        .as_ref()
+        .unwrap()
+        .catalog
+        .items
+        .iter()
+        .filter(|i| i.favorite && !i.trashed && !i.hidden)
+        .filter(|i| kind.is_empty() || i.kind == kind)
+        .collect();
+    items.sort_by(|a, b| b.taken.cmp(&a.taken).then(a.name.cmp(&b.name)));
+    Ok(Catalog::page(&items, 0, usize::MAX))
+}
+
+fn move_file(from: &str, to: &str) -> Result<(), String> {
+    if from.is_empty() || to.is_empty() {
+        return Err("empty path".into());
+    }
+    if fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    fs::copy(from, to).map_err(|e| e.to_string())?;
+    fs::remove_file(from).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn unique_path(path: &Path) -> PathBuf {
+    if !path.exists() {
+        return path.to_path_buf();
+    }
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("file");
+    let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
+    let parent = path.parent().unwrap_or(Path::new("/"));
+    for i in 1..10_000 {
+        let name = if ext.is_empty() {
+            format!("{stem} ({i})")
+        } else {
+            format!("{stem} ({i}).{ext}")
+        };
+        let candidate = parent.join(name);
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    path.to_path_buf()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::env;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    /// The core keeps global state, so tests that use it run one at a time.
+    static SERIAL: Mutex<()> = Mutex::new(());
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
+
+    fn temp() -> PathBuf {
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = env::temp_dir().join(format!("rallery-test-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn scan(dir: &Path, n: usize) -> String {
+        let items: Vec<Value> = (0..n)
+            .map(|i| json!({"id": format!("image:{i}"), "path": dir.join(format!("{i}.jpg")), "name": format!("{i}.jpg"),
+                "kind": "image", "taken": 1_700_000_000_000i64 + i as i64}))
+            .collect();
+        json!({ "items": items }).to_string()
+    }
+
+    fn start(dir: &Path) -> Value {
+        setup(dir.to_str().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn flags_and_trash_survive_restart_and_rescan() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp();
+        start(&dir);
+        ingest_catalog(&scan(&dir, 3)).unwrap();
+        fs::write(dir.join("1.jpg"), b"x").unwrap();
+        set_favorite(r#"["image:0"]"#, true).unwrap();
+        trash(r#"["image:1"]"#, dir.join("trash").to_str().unwrap()).unwrap();
+        start(&dir);
+        ingest_catalog(&scan(&dir, 1)).unwrap();
+        assert_eq!(favorites("").unwrap()["total"], 1);
+        assert_eq!(list_items("image", "", 0, 50, false).unwrap()["total"], 1);
+        restore(r#"["image:1"]"#).unwrap();
+        assert!(dir.join("1.jpg").exists());
+        start(&dir);
+        assert_eq!(list_items("image", "", 0, 50, false).unwrap()["total"], 2);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn imports_legacy_json() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp();
+        fs::write(
+            dir.join("catalog.json"),
+            r#"{"items":[{"id":"image:1","path":"/a.jpg","name":"a.jpg","kind":"image","favorite":true}]}"#,
+        )
+        .unwrap();
+        fs::write(dir.join("music_prefs.json"), r#"{"folders":{"/Music":false},"tracks":{}}"#).unwrap();
+        fs::write(
+            dir.join("faces.json"),
+            r#"{"faces":[{"key":"image:1:0","mediaId":"image:1","index":0,"embedding":[0.6,0.8]},
+                         {"key":"image:1:1","mediaId":"image:1","index":1,"embedding":[0.8,-0.6]}],
+                "people":[{"id":"person-1","faceKeys":["image:1:0"]},{"id":"person-1","name":"Аня","faceKeys":["image:1:1"]}],
+                "indexedMedia":["image:1"]}"#,
+        )
+        .unwrap();
+        assert_eq!(start(&dir)["warning"], Value::Null);
+        for _ in 0..2 {
+            assert_eq!(favorites("").unwrap()["total"], 1);
+            let people = people().unwrap();
+            assert_eq!(people["people"].as_array().unwrap().len(), 2);
+            assert_ne!(people["people"][0]["id"], people["people"][1]["id"]);
+            assert_eq!(pending_faces(5).unwrap()["remaining"], 0);
+            assert!(!lock().as_ref().unwrap().prefs.folder_enabled("/Music"));
+            assert!(!dir.join("catalog.json").exists() && dir.join("catalog.json.old").exists());
+            start(&dir);
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn damaged_database_is_restored_from_backup() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp();
+        start(&dir);
+        ingest_catalog(&scan(&dir, 3)).unwrap();
+        set_favorite(r#"["image:0"]"#, true).unwrap();
+        fs::remove_file(dir.join("rallery.db.bak")).unwrap();
+        ingest_catalog(&scan(&dir, 3)).unwrap();
+        *lock() = None;
+        fs::write(dir.join("rallery.db"), vec![7u8; 8192]).unwrap();
+        assert!(start(&dir)["warning"].as_str().unwrap().contains("резервной"));
+        assert_eq!(favorites("").unwrap()["total"], 1);
+        // Without a backup the app still starts, and says so.
+        *lock() = None;
+        fs::remove_file(dir.join("rallery.db.bak")).unwrap();
+        fs::write(dir.join("rallery.db"), vec![7u8; 8192]).unwrap();
+        assert!(start(&dir)["warning"].is_string());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn rejects_paths_in_rename() {
+        assert!(rename_item("image:1", "../x.jpg").is_err());
+    }
+
+    /// cargo test --release bench -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn bench_large_library() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp();
+        start(&dir);
+        let payload = scan(&dir, 20_000);
+        let time = |label: &str, f: &mut dyn FnMut()| {
+            let t = std::time::Instant::now();
+            f();
+            println!("{label}: {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
+        };
+        time("first scan, 20k", &mut || drop(ingest_catalog(&payload).unwrap()));
+        time("rescan, 20k", &mut || drop(ingest_catalog(&payload).unwrap()));
+        time("list, 20k", &mut || drop(run(|| list_items("image", "", 0, i32::MAX, false))));
+        time("favorite", &mut || drop(set_favorite(r#"["image:5"]"#, true).unwrap()));
+        let batch = |from: usize, n: usize| {
+            let faces: Vec<Value> = (from..from + n)
+                .map(|i| {
+                    let e: Vec<f32> = (0..192).map(|d| if d == i % 190 { 1.0 } else { 0.01 * ((i * d) % 7) as f32 }).collect();
+                    json!({"key": format!("image:{i}:0"), "mediaId": format!("image:{i}"), "index": 0, "embedding": e})
+                })
+                .collect();
+            json!({ "faces": faces, "mediaIds": [] }).to_string()
+        };
+        let (seed, small) = (batch(0, 5000), batch(5000, 8));
+        time("5000 faces at once", &mut || drop(ingest_faces(&seed).unwrap()));
+        time("batch of 8 on top of 5000", &mut || drop(ingest_faces(&small).unwrap()));
+        time("setup", &mut || drop(start(&dir)));
+        let _ = fs::remove_dir_all(dir);
+    }
+}

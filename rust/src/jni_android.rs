@@ -1,0 +1,364 @@
+//! JNI bindings for `com.winegrower.rallery.core.NativeCore`.
+
+use crate::api;
+use jni::objects::{JClass, JString};
+use jni::sys::{jboolean, jint, jlong, jstring};
+use jni::JNIEnv;
+
+fn arg(env: &mut JNIEnv, value: &JString) -> String {
+    env.get_string(value).map(String::from).unwrap_or_default()
+}
+
+fn ret(env: &mut JNIEnv, value: String) -> jstring {
+    env.new_string(value)
+        .map(|s| s.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+macro_rules! jni_str {
+    ($name:ident, $body:expr) => {
+        #[no_mangle]
+        pub extern "system" fn $name<'l>(mut env: JNIEnv<'l>, _class: JClass<'l>) -> jstring {
+            ret(&mut env, api::run(|| $body))
+        }
+    };
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_setup<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    data_dir: JString<'l>,
+) -> jstring {
+    let data_dir = arg(&mut env, &data_dir);
+    ret(&mut env, api::run(|| api::setup(&data_dir)))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_ingestCatalog<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    payload: JString<'l>,
+) -> jstring {
+    let payload = arg(&mut env, &payload);
+    ret(&mut env, api::run(|| api::ingest_catalog(&payload)))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_listItems<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    kind: JString<'l>,
+    query: JString<'l>,
+    offset: jint,
+    limit: jint,
+    include_hidden: jboolean,
+) -> jstring {
+    let kind = arg(&mut env, &kind);
+    let query = arg(&mut env, &query);
+    ret(
+        &mut env,
+        api::run(|| api::list_items(&kind, &query, offset, limit, include_hidden != 0)),
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_folders<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    kind: JString<'l>,
+) -> jstring {
+    let kind = arg(&mut env, &kind);
+    ret(&mut env, api::run(|| api::folders(&kind)))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_folderItems<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    bucket_path: JString<'l>,
+    kind: JString<'l>,
+    offset: jint,
+    limit: jint,
+) -> jstring {
+    let bucket_path = arg(&mut env, &bucket_path);
+    let kind = arg(&mut env, &kind);
+    ret(
+        &mut env,
+        api::run(|| api::folder_items(&bucket_path, &kind, offset, limit)),
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_item<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    id: JString<'l>,
+) -> jstring {
+    let id = arg(&mut env, &id);
+    ret(&mut env, api::run(|| api::item(&id)))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_setFavorite<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    ids: JString<'l>,
+    favorite: jboolean,
+) -> jstring {
+    let ids = arg(&mut env, &ids);
+    ret(&mut env, api::run(|| api::set_favorite(&ids, favorite != 0)))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_setHidden<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    ids: JString<'l>,
+    hidden: jboolean,
+) -> jstring {
+    let ids = arg(&mut env, &ids);
+    ret(&mut env, api::run(|| api::set_hidden(&ids, hidden != 0)))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_trash<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    ids: JString<'l>,
+    trash_dir: JString<'l>,
+) -> jstring {
+    let ids = arg(&mut env, &ids);
+    let trash_dir = arg(&mut env, &trash_dir);
+    ret(&mut env, api::run(|| api::trash(&ids, &trash_dir)))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_restore<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    ids: JString<'l>,
+) -> jstring {
+    let ids = arg(&mut env, &ids);
+    ret(&mut env, api::run(|| api::restore(&ids)))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_deleteForever<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    ids: JString<'l>,
+) -> jstring {
+    let ids = arg(&mut env, &ids);
+    ret(&mut env, api::run(|| api::delete_forever(&ids)))
+}
+
+jni_str!(
+    Java_com_winegrower_rallery_core_NativeCore_emptyTrash,
+    api::empty_trash()
+);
+jni_str!(
+    Java_com_winegrower_rallery_core_NativeCore_trashList,
+    api::trash_list()
+);
+jni_str!(
+    Java_com_winegrower_rallery_core_NativeCore_hiddenItems,
+    api::hidden_items()
+);
+
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_favorites<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    kind: JString<'l>,
+) -> jstring {
+    let kind = arg(&mut env, &kind);
+    ret(&mut env, api::run(|| api::favorites(&kind)))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_copyItem<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    id: JString<'l>,
+    dest: JString<'l>,
+) -> jstring {
+    let id = arg(&mut env, &id);
+    let dest = arg(&mut env, &dest);
+    ret(&mut env, api::run(|| api::copy_item(&id, &dest)))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_moveItem<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    id: JString<'l>,
+    dest: JString<'l>,
+) -> jstring {
+    let id = arg(&mut env, &id);
+    let dest = arg(&mut env, &dest);
+    ret(&mut env, api::run(|| api::move_item(&id, &dest)))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_renameItem<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    id: JString<'l>,
+    name: JString<'l>,
+) -> jstring {
+    let id = arg(&mut env, &id);
+    let name = arg(&mut env, &name);
+    ret(&mut env, api::run(|| api::rename_item(&id, &name)))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_stories<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    now_ms: jlong,
+) -> jstring {
+    ret(&mut env, api::run(|| api::stories(now_ms)))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_storyItems<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    ids: JString<'l>,
+) -> jstring {
+    let ids = arg(&mut env, &ids);
+    ret(&mut env, api::run(|| api::story_items(&ids)))
+}
+
+jni_str!(
+    Java_com_winegrower_rallery_core_NativeCore_audioFolders,
+    api::audio_folders()
+);
+
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_setFolderStories<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    path: JString<'l>,
+    enabled: jboolean,
+) -> jstring {
+    let path = arg(&mut env, &path);
+    ret(
+        &mut env,
+        api::run(|| api::set_folder_stories(&path, enabled != 0)),
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_setTrackStories<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    id: JString<'l>,
+    enabled: jboolean,
+) -> jstring {
+    let id = arg(&mut env, &id);
+    ret(
+        &mut env,
+        api::run(|| api::set_track_stories(&id, enabled != 0)),
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_trackStoryEnabled<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    id: JString<'l>,
+) -> jstring {
+    let id = arg(&mut env, &id);
+    ret(&mut env, api::run(|| api::track_story_enabled(&id)))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_ingestFaces<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    payload: JString<'l>,
+) -> jstring {
+    let payload = arg(&mut env, &payload);
+    ret(&mut env, api::run(|| api::ingest_faces(&payload)))
+}
+
+jni_str!(
+    Java_com_winegrower_rallery_core_NativeCore_people,
+    api::people()
+);
+
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_personItems<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    id: JString<'l>,
+) -> jstring {
+    let id = arg(&mut env, &id);
+    ret(&mut env, api::run(|| api::person_items(&id)))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_namePerson<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    id: JString<'l>,
+    name: JString<'l>,
+) -> jstring {
+    let id = arg(&mut env, &id);
+    let name = arg(&mut env, &name);
+    ret(&mut env, api::run(|| api::name_person(&id, &name)))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_hidePerson<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    id: JString<'l>,
+    hidden: jboolean,
+) -> jstring {
+    let id = arg(&mut env, &id);
+    ret(&mut env, api::run(|| api::hide_person(&id, hidden != 0)))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_mergePeople<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    ids: JString<'l>,
+) -> jstring {
+    let ids = arg(&mut env, &ids);
+    ret(&mut env, api::run(|| api::merge_people(&ids)))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_splitMedia<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    person_id: JString<'l>,
+    ids_json: JString<'l>,
+) -> jstring {
+    let person_id = arg(&mut env, &person_id);
+    let ids_json = arg(&mut env, &ids_json);
+    ret(&mut env, api::run(|| api::split_media(&person_id, &ids_json)))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_facesForMedia<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    id: JString<'l>,
+) -> jstring {
+    let id = arg(&mut env, &id);
+    ret(&mut env, api::run(|| api::faces_for_media(&id)))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_pendingFaces<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    limit: jint,
+) -> jstring {
+    ret(&mut env, api::run(|| api::pending_faces(limit)))
+}
