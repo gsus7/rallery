@@ -1,7 +1,9 @@
 package com.winegrower.rallery.ui
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -24,6 +26,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
@@ -32,6 +35,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -76,6 +80,7 @@ fun AppRoot(vm: AppViewModel = viewModel()) {
         return
     }
 
+    AskForLocationTags()
     val snack = remember { SnackbarHostState() }
     LaunchedEffect(Unit) {
         vm.messages.collect { snack.showSnackbar(it) }
@@ -102,6 +107,40 @@ fun AppRoot(vm: AppViewModel = viewModel()) {
         SnackbarHost(
             snack,
             Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 80.dp),
+        )
+    }
+}
+
+/** Asked once: without this permission the system cuts geotags out of every file the app reads. */
+@Composable
+private fun AskForLocationTags() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+    val context = LocalContext.current
+    val permission = Manifest.permission.ACCESS_MEDIA_LOCATION
+    val prefs = remember { context.getSharedPreferences("ui", Context.MODE_PRIVATE) }
+    var ask by remember {
+        mutableStateOf(
+            context.checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED &&
+                !prefs.getBoolean("asked_location_tags", false),
+        )
+    }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    fun close() {
+        ask = false
+        prefs.edit().putBoolean("asked_location_tags", true).apply()
+    }
+    if (ask) {
+        AlertDialog(
+            onDismissRequest = ::close,
+            confirmButton = { TextButton(onClick = { close(); launcher.launch(permission) }) { Text("Продолжить") } },
+            dismissButton = { TextButton(onClick = ::close) { Text("Не нужно") } },
+            title = { Text("Место съёмки") },
+            text = {
+                Text(
+                    "Android скрывает от приложений, где сделан снимок, и копии фото остаются без этой отметки. " +
+                        "Чтобы она сохранялась, выберите в следующем окне «Разрешить все».",
+                )
+            },
         )
     }
 }

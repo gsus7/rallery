@@ -126,10 +126,10 @@ private fun PhotoEditorPane(vm: AppViewModel, item: MediaItem) {
                         val original = File(item.path)
                         val saved = when (tab) {
                             "crop" -> {
-                                MediaEditor.saveCropped(original, RectF(crop.left, crop.top, crop.right, crop.bottom))
+                                MediaEditor.saveCropped(original, item.taken, RectF(crop.left, crop.top, crop.right, crop.bottom))
                             }
-                            "draw" -> MediaEditor.saveCopy(original, checkNotNull(editor?.saveAsBitmap()) { "Не удалось сохранить рисунок" })
-                            else -> MediaEditor.saveAdjusted(original, adjustments)
+                            "draw" -> MediaEditor.saveCopy(original, item.taken, checkNotNull(editor?.saveAsBitmap()) { "Не удалось сохранить рисунок" })
+                            else -> MediaEditor.saveAdjusted(original, item.taken, adjustments)
                         }
                         vm.repo.notifyMedia(listOf(saved.absolutePath))
                         vm.notify("Сохранено: ${saved.name}")
@@ -218,7 +218,7 @@ private fun VideoEditor(vm: AppViewModel, item: MediaItem) {
             saving = true
             scope.launch {
                 try {
-                    val out = MediaEditor.trimVideo(context, File(item.path), start.toLong(), end.toLong(), mute)
+                    val out = MediaEditor.trimVideo(context, File(item.path), item.taken, start.toLong(), end.toLong(), mute)
                     vm.repo.notifyMedia(listOf(out.absolutePath))
                     vm.notify("Сохранено: ${out.name}")
                     vm.back()

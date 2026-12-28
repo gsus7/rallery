@@ -105,6 +105,7 @@ dependencies {
     implementation("io.coil-kt:coil-video:2.7.0")
     implementation("com.burhanrashid52:photoeditor:3.0.2")
     implementation("androidx.appcompat:appcompat:1.7.0")
+    implementation("androidx.exifinterface:exifinterface:1.3.7")
     implementation("androidx.print:print:1.0.0")
     implementation("com.google.mlkit:face-detection:16.1.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.9.0")

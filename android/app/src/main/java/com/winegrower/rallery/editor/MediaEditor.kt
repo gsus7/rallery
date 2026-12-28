@@ -9,8 +9,8 @@ import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
-import android.media.ExifInterface
 import android.net.Uri
+import androidx.exifinterface.media.ExifInterface
 import androidx.media3.common.MediaItem
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.ExportException
@@ -67,21 +67,24 @@ object MediaEditor {
     private const val PREVIEW_PX = 2048
 
     /** A copy small enough to draw on every slider move. */
-    suspend fun preview(path: String): Bitmap? = withContext(Dispatchers.IO) {
+    suspend fun preview(path: String): Bitmap? = load(path, PREVIEW_PX)
+
+    /** The photo turned the right way up, with neither side longer than [maxSide]; null if it cannot be read. */
+    suspend fun load(path: String, maxSide: Int): Bitmap? = withContext(Dispatchers.IO) {
         runCatching {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(path, bounds)
             var sample = 1
-            while (max(bounds.outWidth, bounds.outHeight) / sample > PREVIEW_PX) sample *= 2
+            while (max(bounds.outWidth, bounds.outHeight) / sample > maxSide) sample *= 2
             decode(path, sample)
         }.getOrNull()
     }
 
-    suspend fun saveAdjusted(original: File, adjustments: Adjustments): File =
-        saveFull(original) { render(it, adjustments) }
+    suspend fun saveAdjusted(original: File, taken: Long, adjustments: Adjustments): File =
+        saveFull(original, taken) { render(it, adjustments) }
 
     /** Cuts [area], given in fractions of the width and height, out of the original. */
-    suspend fun saveCropped(original: File, area: RectF): File = saveFull(original) { src ->
+    suspend fun saveCropped(original: File, taken: Long, area: RectF): File = saveFull(original, taken) { src ->
         val left = (area.left * src.width).roundToInt().coerceIn(0, src.width - 1)
         val top = (area.top * src.height).roundToInt().coerceIn(0, src.height - 1)
         val right = (area.right * src.width).roundToInt().coerceIn(left + 1, src.width)
@@ -90,9 +93,9 @@ object MediaEditor {
     }
 
     /** Works on the original at full size; a very large one is halved if memory runs out. */
-    private suspend fun saveFull(original: File, edit: (Bitmap) -> Bitmap): File = withContext(Dispatchers.IO) {
+    private suspend fun saveFull(original: File, taken: Long, edit: (Bitmap) -> Bitmap): File = withContext(Dispatchers.IO) {
         val result = editFull(original, edit)
-        write(original, result).also { result.recycle() }
+        write(original, taken, result).also { result.recycle() }
     }
 
     private fun editFull(original: File, edit: (Bitmap) -> Bitmap): Bitmap {
@@ -113,7 +116,8 @@ object MediaEditor {
         }
     }
 
-    suspend fun saveCopy(original: File, bitmap: Bitmap): File = withContext(Dispatchers.IO) { write(original, bitmap) }
+    suspend fun saveCopy(original: File, taken: Long, bitmap: Bitmap): File =
+        withContext(Dispatchers.IO) { write(original, taken, bitmap) }
 
     private fun decode(path: String, sample: Int): Bitmap? {
         val bitmap = BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
@@ -157,11 +161,12 @@ object MediaEditor {
         return out
     }
 
-    private fun write(original: File, bitmap: Bitmap): File {
+    private fun write(original: File, taken: Long, bitmap: Bitmap): File {
         val dest = unique(original.parentFile ?: original, original.nameWithoutExtension + "_edit.jpg")
         try {
             val written = dest.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 92, it) }
             check(written) { "Не удалось сохранить фото" }
+            CaptureInfo.copyPhoto(original, dest, taken)
             return dest
         } catch (e: Throwable) {
             // Do not leave a broken file in the gallery.
@@ -170,12 +175,12 @@ object MediaEditor {
         }
     }
 
-    suspend fun trimVideo(context: Context, source: File, startMs: Long, endMs: Long, mute: Boolean): File {
+    suspend fun trimVideo(context: Context, source: File, taken: Long, startMs: Long, endMs: Long, mute: Boolean): File {
         val dest = unique(source.parentFile ?: source, source.nameWithoutExtension + "_trim.mp4")
-        return suspendCancellableCoroutine { cont ->
+        suspendCancellableCoroutine { cont ->
             val transformer = Transformer.Builder(context).addListener(object : Transformer.Listener {
                 override fun onCompleted(composition: androidx.media3.transformer.Composition, result: ExportResult) {
-                    if (cont.isActive) cont.resume(dest)
+                    if (cont.isActive) cont.resume(Unit)
                 }
                 override fun onError(
                     composition: androidx.media3.transformer.Composition,
@@ -202,6 +207,8 @@ object MediaEditor {
                 dest.delete()
             }
         }
+        withContext(Dispatchers.IO) { CaptureInfo.copyVideo(source, dest, taken) }
+        return dest
     }
 
     private fun unique(dir: File, name: String): File {
