@@ -1,5 +1,6 @@
 package com.winegrower.rallery.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -28,10 +29,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -39,6 +45,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,6 +62,7 @@ import coil.compose.AsyncImage
 import com.winegrower.rallery.core.MediaItem
 import com.winegrower.rallery.core.thumbRequest
 import com.winegrower.rallery.ui.AppViewModel
+import com.winegrower.rallery.ui.MediaActions
 import com.winegrower.rallery.ui.Screen
 import com.winegrower.rallery.ui.theme.Palette
 import java.io.File
@@ -78,19 +86,34 @@ fun GridScreen(
     val context = LocalContext.current
     var search by remember { mutableStateOf(vm.query.isNotEmpty()) }
     val ids = remember(items) { items.map { it.id } }
+    // The caller may run its own selection; otherwise a long press starts the common one.
+    var picked by remember { mutableStateOf(emptySet<String>()) }
+    LaunchedEffect(ids) {
+        // Files that left the list must not stay selected.
+        if (picked.isNotEmpty()) picked = picked intersect ids.toSet()
+    }
+    BackHandler(enabled = picked.isNotEmpty()) { picked = emptySet() }
+    val marked = selected ?: picked.takeIf { it.isNotEmpty() }
+    val toggle: (String) -> Unit = { id ->
+        if (selected != null) onSelect(id) else picked = if (id in picked) picked - id else picked + id
+    }
     val grouped = remember(items) { groupByDay(items) }
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(title, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f).padding(start = 8.dp))
-            IconButton(onClick = {
-                search = !search
-                // A closed field must not keep filtering the library unnoticed.
-                if (!search && vm.query.isNotEmpty()) vm.search("")
-            }) { Icon(Icons.Filled.Search, null) }
-            IconButton(onClick = { vm.open(Screen.Favorites) }) { Icon(Icons.Filled.Favorite, null) }
-            IconButton(onClick = { vm.open(Screen.People) }) { Icon(Icons.Filled.People, null) }
-            IconButton(onClick = { vm.open(Screen.Hidden) }) { Icon(Icons.Filled.VisibilityOff, null) }
-            IconButton(onClick = { vm.startScan() }) { Icon(Icons.Filled.Refresh, null) }
+        if (picked.isNotEmpty()) {
+            SelectionBar(vm, items, picked) { picked = emptySet() }
+        } else {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(title, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f).padding(start = 8.dp))
+                IconButton(onClick = {
+                    search = !search
+                    // A closed field must not keep filtering the library unnoticed.
+                    if (!search && vm.query.isNotEmpty()) vm.search("")
+                }) { Icon(Icons.Filled.Search, null) }
+                IconButton(onClick = { vm.open(Screen.Favorites) }) { Icon(Icons.Filled.Favorite, null) }
+                IconButton(onClick = { vm.open(Screen.People) }) { Icon(Icons.Filled.People, null) }
+                IconButton(onClick = { vm.open(Screen.Hidden) }) { Icon(Icons.Filled.VisibilityOff, null) }
+                IconButton(onClick = { vm.startScan() }) { Icon(Icons.Filled.Refresh, null) }
+            }
         }
         if (search) {
             OutlinedTextField(
@@ -126,7 +149,16 @@ fun GridScreen(
             LazyVerticalGrid(columns = GridCells.Adaptive(if (documents) 140.dp else 108.dp), modifier = Modifier.fillMaxSize()) {
                 grouped.forEach { (day, group) ->
                     item(span = { GridItemSpan(maxLineSpan) }) {
-                        Text(day, modifier = Modifier.padding(12.dp, 10.dp, 12.dp, 4.dp), color = Palette.sand)
+                        val dayIds = remember(group) { group.map { it.id }.toSet() }
+                        // While selecting, a tap on the date takes the whole day.
+                        val pickDay = Modifier.clickable {
+                            picked = if (picked.containsAll(dayIds)) picked - dayIds else picked + dayIds
+                        }
+                        Text(
+                            day,
+                            modifier = (if (picked.isNotEmpty()) pickDay else Modifier).padding(12.dp, 10.dp, 12.dp, 4.dp),
+                            color = Palette.sand,
+                        )
                     }
                     items(group, key = { it.id }) { item ->
                         Box(
@@ -137,12 +169,12 @@ fun GridScreen(
                                 .background(Palette.card)
                                 .combinedClickable(
                                     onClick = {
-                                        if (selected != null) onSelect(item.id)
+                                        if (marked != null) toggle(item.id)
                                         else if (item.kind == "document") vm.open(Screen.Document(item))
                                         else if (item.kind == "audio") vm.playAudio(item)
                                         else vm.open(Screen.Viewer(ids, ids.indexOf(item.id).coerceAtLeast(0)))
                                     },
-                                    onLongClick = { if (selected == null) vm.favorite(listOf(item.id), !item.favorite) },
+                                    onLongClick = { toggle(item.id) },
                                 ),
                         ) {
                             if (item.kind == "image" || item.kind == "video") {
@@ -153,7 +185,7 @@ fun GridScreen(
                             if (item.favorite) {
                                 Icon(Icons.Filled.Favorite, null, tint = Palette.danger, modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).size(16.dp))
                             }
-                            if (selected != null && item.id in selected) {
+                            if (marked != null && item.id in marked) {
                                 Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)), contentAlignment = Alignment.Center) {
                                     Icon(Icons.Filled.CheckCircle, "Выбрано", tint = Color.White)
                                 }
@@ -166,6 +198,30 @@ fun GridScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SelectionBar(vm: AppViewModel, items: List<MediaItem>, picked: Set<String>, close: () -> Unit) {
+    val context = LocalContext.current
+    val chosen = remember(items, picked) { items.filter { it.id in picked } }
+    val favorite = chosen.any { !it.favorite }
+    val hide = chosen.any { !it.hidden }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = close) { Icon(Icons.Filled.Close, "Отменить выбор") }
+        Text("${chosen.size}", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+        IconButton(onClick = {
+            runCatching { MediaActions.share(context, chosen) }
+                .onSuccess { close() }
+                .onFailure { vm.notify("Не удалось отправить: возможно, выбрано слишком много файлов") }
+        }) { Icon(Icons.Filled.Share, "Поделиться") }
+        IconButton(onClick = { vm.favorite(picked, favorite); close() }) {
+            Icon(if (favorite) Icons.Filled.FavoriteBorder else Icons.Filled.Favorite, if (favorite) "В избранное" else "Убрать из избранного")
+        }
+        IconButton(onClick = { vm.hide(picked, hide); close() }) {
+            Icon(if (hide) Icons.Filled.VisibilityOff else Icons.Filled.Visibility, if (hide) "Скрыть" else "Показать")
+        }
+        IconButton(onClick = { vm.trash(picked); close() }) { Icon(Icons.Filled.Delete, "В корзину") }
     }
 }
 
