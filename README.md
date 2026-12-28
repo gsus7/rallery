@@ -34,8 +34,10 @@ rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-and
 ```bash
 cd android
 ./gradlew assembleRelease
-adb install -r app/build/outputs/apk/release/app-release.apk
+adb install -r app/build/outputs/apk/release/app-arm64-v8a-release.apk
 ```
+
+Для каждого типа процессора получается свой APK. Почти всем современным телефонам подходит `arm64-v8a`, старым 32-битным нужен `armeabi-v7a`, эмулятору на Intel или AMD нужен `x86_64`.
 
 Rust-ядро собирается автоматически. Сборка release подписывается отладочным ключом: для себя этого достаточно, для публикации нужен свой ключ. Debug-сборка заметно медленнее, оценивать по ней плавность не стоит.
 
