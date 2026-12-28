@@ -4,7 +4,7 @@ import android.app.WallpaperManager
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
-import android.graphics.BitmapFactory
+import android.graphics.Bitmap
 import android.net.Uri
 import android.print.PrintAttributes
 import android.print.PrintManager
@@ -13,7 +13,12 @@ import android.webkit.WebViewClient
 import androidx.core.content.FileProvider
 import androidx.print.PrintHelper
 import com.winegrower.rallery.core.MediaItem
+import com.winegrower.rallery.editor.MediaEditor
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
+
+private const val MAX_PHOTO_PX = 4096
 
 object MediaActions {
     fun uriFor(context: Context, item: MediaItem): Uri {
@@ -51,9 +56,9 @@ object MediaActions {
         context.startActivity(Intent.createChooser(intent, "Открыть через"))
     }
 
-    fun setWallpaper(context: Context, item: MediaItem) {
-        val bmp = BitmapFactory.decodeFile(item.path) ?: return
-        WallpaperManager.getInstance(context).setBitmap(bmp)
+    suspend fun setWallpaper(context: Context, item: MediaItem) {
+        val bitmap = loadPhoto(item)
+        withContext(Dispatchers.IO) { WallpaperManager.getInstance(context).setBitmap(bitmap) }
     }
 
     fun setContactPhoto(context: Context, item: MediaItem) {
@@ -65,12 +70,16 @@ object MediaActions {
         context.startActivity(Intent.createChooser(intent, "Фото контакта"))
     }
 
-    fun printImage(context: Context, item: MediaItem) {
+    suspend fun printImage(context: Context, item: MediaItem) {
+        val bitmap = loadPhoto(item)
         val helper = PrintHelper(context)
         helper.scaleMode = PrintHelper.SCALE_MODE_FIT
-        val bmp = BitmapFactory.decodeFile(item.path) ?: return
-        helper.printBitmap(item.name, bmp)
+        helper.printBitmap(item.name, bitmap)
     }
+
+    /** Large enough for a screen or a sheet of paper, small enough not to run out of memory. */
+    private suspend fun loadPhoto(item: MediaItem): Bitmap =
+        checkNotNull(MediaEditor.load(item.path, MAX_PHOTO_PX)) { "Не удалось открыть фото" }
 
     fun printText(context: Context, title: String, text: String) {
         val web = WebView(context)

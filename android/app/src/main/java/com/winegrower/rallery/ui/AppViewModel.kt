@@ -297,6 +297,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         repo.splitMedia(personId, ids)
     }
 
+    /** Keeps working after the viewer is closed: a large photo takes a while to set. */
+    fun setWallpaper(item: MediaItem) = act("Обои установлены", {}) { MediaActions.setWallpaper(getApplication(), item) }
+
     fun playAudio(item: MediaItem) {
         nowPlaying = item
         val ctx = getApplication<Application>()

@@ -36,6 +36,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -55,6 +56,8 @@ import com.winegrower.rallery.ui.AppViewModel
 import com.winegrower.rallery.ui.MediaActions
 import com.winegrower.rallery.ui.Screen
 import com.winegrower.rallery.ui.ZoomableImage
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -83,6 +86,7 @@ fun ViewerScreen(vm: AppViewModel, screen: Screen.Viewer) {
     var dest by remember { mutableStateOf<String?>(null) }
     val item = items[pager.currentPage.coerceAtMost(items.lastIndex)]
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     // Warm up thumbnails beyond the composed neighbours so fast swiping never lands on a black page.
     LaunchedEffect(pager.currentPage) {
@@ -111,8 +115,10 @@ fun ViewerScreen(vm: AppViewModel, screen: Screen.Viewer) {
                     IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, null, tint = Color.White) }
                     DropdownMenu(menu, { menu = false }) {
                         DropdownMenuItem({ Text("Информация") }, { menu = false; info = true })
-                        DropdownMenuItem({ Text("Использовать как обои") }, { menu = false; MediaActions.setWallpaper(context, item) })
-                        DropdownMenuItem({ Text("Фото контакта") }, { menu = false; MediaActions.setContactPhoto(context, item) })
+                        if (item.kind == "image") {
+                            DropdownMenuItem({ Text("Использовать как обои") }, { menu = false; vm.setWallpaper(item) })
+                            DropdownMenuItem({ Text("Фото контакта") }, { menu = false; MediaActions.setContactPhoto(context, item) })
+                        }
                         DropdownMenuItem({ Text("Копировать") }, { menu = false; dest = "copy" })
                         DropdownMenuItem({ Text("Переместить") }, { menu = false; dest = "move" })
                         DropdownMenuItem({ Text("Переименовать") }, { menu = false; rename = true })
@@ -120,7 +126,20 @@ fun ViewerScreen(vm: AppViewModel, screen: Screen.Viewer) {
                             menu = false
                             vm.open(Screen.Story(com.winegrower.rallery.core.StoryItem("slideshow", "Слайдшоу", item.id, item.path, items.size, items.map { it.id }, null, null)))
                         })
-                        DropdownMenuItem({ Text("Печать") }, { menu = false; MediaActions.printImage(context, item) })
+                        if (item.kind == "image") {
+                            DropdownMenuItem({ Text("Печать") }, {
+                                menu = false
+                                scope.launch {
+                                    try {
+                                        MediaActions.printImage(context, item)
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        vm.notify(e.message ?: "Не удалось напечатать")
+                                    }
+                                }
+                            })
+                        }
                         DropdownMenuItem({ Text(if (item.hidden) "Показать" else "Скрыть") }, { menu = false; vm.hide(listOf(item.id), !item.hidden) })
                         DropdownMenuItem({ Text("Открыть через…") }, { menu = false; MediaActions.openWith(context, item) })
                     }
