@@ -3,6 +3,7 @@ package com.winegrower.rallery.docs
 import android.graphics.Bitmap
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
+import android.util.Log
 import org.apache.poi.hslf.usermodel.HSLFSlideShow
 import org.apache.poi.hssf.usermodel.HSSFWorkbook
 import org.apache.poi.hwpf.HWPFDocument
@@ -29,7 +30,9 @@ object DocumentReader {
                 "odt", "ods", "odp" -> readZipText(file, listOf("content.xml")).replace(Regex("<[^>]+>"), " ")
                 else -> file.readText()
             }
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            // Errors too: a huge or unusual document must not take the whole app down.
+            Log.w("DocumentReader", "Cannot read $ext", e)
             "Не удалось прочитать файл внутри приложения.\n${e.message}\nОткройте его через другое приложение."
         }
     }
