@@ -5,7 +5,11 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.database.ContentObserver
+import android.net.Uri
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -18,6 +22,7 @@ import com.winegrower.rallery.core.MediaItem
 import com.winegrower.rallery.core.MediaRepository
 import com.winegrower.rallery.core.PersonItem
 import com.winegrower.rallery.core.StoryItem
+import com.winegrower.rallery.core.hasAllFilesAccess
 import com.winegrower.rallery.core.optStringOrEmpty
 import com.winegrower.rallery.faces.FaceIndexer
 import kotlinx.coroutines.CancellationException
@@ -28,6 +33,8 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /** One opened overlay; [id] keys its saved UI state such as scroll position. */
 data class StackEntry(val id: Long, val screen: Screen)
@@ -96,6 +103,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val messages = messageQueue.receiveAsFlow()
     private var refreshJob: Job? = null
     private var searchJob: Job? = null
+    private var watchJob: Job? = null
+    private val scanMutex = Mutex()
+    private var foreground = false
+    private var libraryDirty = false
+    private val libraryObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) = onLibraryChanged()
+    }
 
     var audioService by mutableStateOf<AudioPlaybackService?>(null)
         private set
@@ -114,6 +128,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     init {
         val ctx = getApplication<Application>()
         ctx.bindService(Intent(ctx, AudioPlaybackService::class.java), connection, Context.BIND_AUTO_CREATE)
+        ctx.contentResolver.registerContentObserver(Uri.parse("content://media/external"), true, libraryObserver)
         viewModelScope.launch {
             runCatching { repo.setup() }
                 .onSuccess { result -> result.optStringOrEmpty("warning").takeIf { it.isNotBlank() }?.let(::notify) }
@@ -153,15 +168,55 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun startScan() {
-        viewModelScope.launch {
+        viewModelScope.launch { scan(quiet = false) }
+    }
+
+    /** Called when the app is shown or hidden; changes made meanwhile are picked up on return. */
+    fun setForeground(value: Boolean) {
+        foreground = value
+        if (value && libraryDirty) scheduleScan()
+    }
+
+    private fun onLibraryChanged() {
+        libraryDirty = true
+        if (foreground) scheduleScan()
+    }
+
+    /** One scan per burst of changes. Runs on the main thread, like every access to [libraryDirty]. */
+    private fun scheduleScan() {
+        if (watchJob?.isActive == true) return
+        watchJob = viewModelScope.launch {
+            while (libraryDirty && foreground) {
+                delay(1500)
+                scan(quiet = true)
+            }
+        }
+    }
+
+    private suspend fun scan(quiet: Boolean) = scanMutex.withLock {
+        if (!hasAllFilesAccess(getApplication())) {
+            // Scanning now would look like an empty library; try again once access is granted.
+            libraryDirty = true
+            return@withLock
+        }
+        libraryDirty = false
+        if (!quiet) {
             scanning = true
             scanMessage = "Сканирование медиатеки…"
-            runCatching {
-                repo.rescan()
+        }
+        try {
+            if (repo.rescan() > 0) {
                 refresh().join()
-            }.onFailure { notify(it.message ?: "Ошибка сканирования") }
+                startFaceIndex()
+            } else if (!quiet) {
+                startFaceIndex()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            notify(e.message ?: "Ошибка сканирования")
+        } finally {
             scanning = false
-            startFaceIndex()
         }
     }
 
@@ -252,7 +307,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun startFaceIndex() {
-        faceJob?.cancel()
+        // A running job picks up new photos by itself; two at once would share one interpreter.
+        if (faceJob?.isActive == true) return
         faceJob = viewModelScope.launch(Dispatchers.Default) {
             while (isActive) {
                 // Leave the CPU and storage to photo decoding while the user is swiping.
@@ -286,6 +342,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        getApplication<Application>().contentResolver.unregisterContentObserver(libraryObserver)
         indexer.close()
         runCatching { getApplication<Application>().unbindService(connection) }
         super.onCleared()

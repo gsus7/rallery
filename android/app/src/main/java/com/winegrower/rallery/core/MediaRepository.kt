@@ -16,9 +16,10 @@ class MediaRepository(private val context: Context) {
         parseObject(NativeCore.setup(context.filesDir.absolutePath))
     }
 
+    /** Returns how many entries changed. */
     suspend fun rescan(): Int = withContext(Dispatchers.IO) {
         val payload = scanner.scan()
-        parseObject(NativeCore.ingestCatalog(payload)).optInt("count")
+        parseObject(NativeCore.ingestCatalog(payload)).optInt("changed")
     }
 
     suspend fun list(kind: String, query: String = "", offset: Int = 0, limit: Int = Int.MAX_VALUE, hidden: Boolean = false) =

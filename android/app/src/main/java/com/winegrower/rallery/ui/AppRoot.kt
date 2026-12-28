@@ -62,13 +62,17 @@ import com.winegrower.rallery.ui.screens.ViewerScreen
 @Composable
 fun AppRoot(vm: AppViewModel = viewModel()) {
     val context = LocalContext.current
-    var granted by remember { mutableStateOf(hasAllFilesAccess()) }
+    var granted by remember { mutableStateOf(hasAllFilesAccess(context)) }
     LifecycleResumeEffect(Unit) {
-        granted = hasAllFilesAccess()
-        onPauseOrDispose { }
+        granted = hasAllFilesAccess(context)
+        vm.setForeground(true)
+        onPauseOrDispose { vm.setForeground(false) }
     }
     if (!granted) {
-        PermissionScreen { granted = hasAllFilesAccess() }
+        PermissionScreen {
+            granted = hasAllFilesAccess(context)
+            vm.setForeground(true)
+        }
         return
     }
 

@@ -115,7 +115,6 @@ private fun PhotoEditorPane(vm: AppViewModel, item: MediaItem) {
                         else -> MediaEditor.saveCopy(original, preview ?: return@launch)
                     }
                     vm.repo.notifyMedia(listOf(saved.absolutePath))
-                    vm.startScan()
                     vm.back()
                 }
             },
@@ -144,7 +143,6 @@ private fun VideoEditor(vm: AppViewModel, item: MediaItem) {
                 runCatching {
                     val out = MediaEditor.trimVideo(context, File(item.path), start.toLong(), end.toLong(), mute)
                     vm.repo.notifyMedia(listOf(out.absolutePath))
-                    vm.startScan()
                     vm.back()
                 }.onFailure { vm.notify(it.message ?: "Не удалось обрезать") }
             }
