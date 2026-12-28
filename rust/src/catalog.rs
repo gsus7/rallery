@@ -48,12 +48,25 @@ pub struct MediaItem {
     pub trash_path: String,
     #[serde(default)]
     pub original_path: String,
+    /// When the file disappeared from scans, 0 while it is present.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub missing_since: i64,
 }
+
+fn is_zero(value: &i64) -> bool {
+    *value == 0
+}
+
+/// How long flags and faces of a vanished file are remembered.
+const KEEP_MISSING_MS: i64 = 365 * 86_400_000;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Catalog {
     pub items: Vec<MediaItem>,
+    /// Files absent from the last scan; never listed.
+    #[serde(skip)]
+    pub missing: Vec<MediaItem>,
     #[serde(skip)]
     pub index: HashMap<String, usize>,
 }
@@ -68,8 +81,11 @@ struct IngestPayload {
 /// Rows that differ from the previous catalog after a scan.
 #[derive(Default)]
 pub struct Diff {
-    pub changed: Vec<String>,
+    pub changed: Vec<MediaItem>,
     pub removed: Vec<String>,
+    /// Old id -> new id, applied all at once: ids may be swapped between files.
+    pub renamed: HashMap<String, String>,
+    pub forgotten: HashSet<String>,
 }
 
 pub fn parse_scan(json: &str) -> Result<Vec<MediaItem>, String> {
@@ -95,17 +111,23 @@ impl Catalog {
         self.items.get_mut(i)
     }
 
-    pub fn ingest(&mut self, scanned: Vec<MediaItem>) -> Diff {
-        let previous = std::mem::take(&mut self.items);
-        let mut old: HashMap<&str, &MediaItem> = HashMap::with_capacity(previous.len() * 2);
-        for item in &previous {
-            old.insert(&item.path, item);
+    /// Merges a scan. A file is recognised by its path first, because MediaStore ids change after a
+    /// restore and may be reused for other files. Files that vanished (say, with an SD card) are
+    /// kept aside in `missing`, so their flags and faces return together with them.
+    pub fn ingest(&mut self, scanned: Vec<MediaItem>, now: i64) -> Diff {
+        let mut previous = std::mem::take(&mut self.items);
+        let present = previous.len();
+        previous.append(&mut self.missing);
+
+        let mut by_path: HashMap<&str, usize> = HashMap::with_capacity(previous.len());
+        let mut by_id: HashMap<&str, usize> = HashMap::with_capacity(previous.len());
+        for (i, item) in previous.iter().enumerate() {
+            by_path.entry(&item.path).or_insert(i);
+            by_id.entry(&item.id).or_insert(i);
         }
-        for item in &previous {
-            old.insert(&item.id, item);
-        }
-        let mut next = Vec::with_capacity(scanned.len());
-        let mut seen = HashSet::new();
+
+        let mut seen = HashSet::with_capacity(scanned.len());
+        let mut fresh = Vec::with_capacity(scanned.len());
         for mut item in scanned {
             if item.id.is_empty() {
                 item.id = if item.media_id != 0 {
@@ -123,37 +145,87 @@ impl Catalog {
             if item.original_path.is_empty() {
                 item.original_path = item.path.clone();
             }
-            if let Some(prev) = old.get(item.id.as_str()).or_else(|| old.get(item.path.as_str())) {
-                item.favorite = item.favorite || prev.favorite;
-                item.hidden = prev.hidden;
+            fresh.push(item);
+        }
+
+        let mut claimed = vec![false; previous.len()];
+        let mut matches: Vec<Option<usize>> = Vec::with_capacity(fresh.len());
+        for item in &fresh {
+            let found = by_path.get(item.path.as_str()).copied().filter(|&i| !claimed[i]);
+            if let Some(i) = found {
+                claimed[i] = true;
+            }
+            matches.push(found);
+        }
+        for (item, found) in fresh.iter().zip(&mut matches) {
+            if found.is_some() {
+                continue;
+            }
+            // Same id under another path: a rename or move, unless the id now means another file.
+            *found = by_id.get(item.id.as_str()).copied().filter(|&i| {
+                let prev = &previous[i];
+                !claimed[i]
+                    && if prev.trashed {
+                        prev.original_path == item.path
+                    } else {
+                        prev.kind == item.kind && prev.size == item.size
+                    }
+            });
+            if let Some(i) = *found {
+                claimed[i] = true;
+            }
+        }
+
+        let mut diff = Diff::default();
+        for (mut item, found) in fresh.into_iter().zip(matches) {
+            if let Some(i) = found {
+                let prev = &previous[i];
+                if prev.id != item.id {
+                    diff.renamed.insert(prev.id.clone(), item.id.clone());
+                }
                 if prev.trashed {
-                    item.trashed = true;
-                    item.trash_path = prev.trash_path.clone();
-                    item.original_path = prev.original_path.clone();
-                    item.path = prev.path.clone();
+                    item = MediaItem { id: item.id, ..prev.clone() };
+                } else {
+                    item.favorite = item.favorite || prev.favorite;
+                    item.hidden = prev.hidden;
                 }
             }
-            next.push(item);
+            self.items.push(item);
         }
-        // Keep trashed items that disappeared from MediaStore.
-        for prev in &previous {
-            if prev.trashed && !seen.contains(&prev.id) {
-                next.push(prev.clone());
+        for (i, prev) in previous.iter().enumerate().filter(|(i, _)| !claimed[*i]) {
+            let mut kept = prev.clone();
+            if !prev.trashed {
+                if i < present || kept.missing_since == 0 {
+                    kept.missing_since = now;
+                }
+                if now - kept.missing_since > KEEP_MISSING_MS {
+                    diff.forgotten.insert(prev.id.clone());
+                    continue;
+                }
             }
+            if seen.contains(&kept.id) {
+                // The id was taken over by another file: free it.
+                let mut n = 1;
+                while !seen.insert(format!("{}~{n}", prev.id)) {
+                    n += 1;
+                }
+                kept.id = format!("{}~{n}", prev.id);
+                diff.renamed.insert(prev.id.clone(), kept.id.clone());
+            } else {
+                seen.insert(kept.id.clone());
+            }
+            if prev.trashed { &mut self.items } else { &mut self.missing }.push(kept);
         }
-        self.items = next;
+
         self.rebuild_index();
-        let mut diff = Diff::default();
-        for item in &self.items {
-            if old.get(item.id.as_str()) != Some(&item) {
-                diff.changed.push(item.id.clone());
+        let mut ids: HashSet<&str> = HashSet::with_capacity(previous.len());
+        for item in self.items.iter().chain(&self.missing) {
+            ids.insert(&item.id);
+            if by_id.get(item.id.as_str()).map(|&i| &previous[i]) != Some(item) {
+                diff.changed.push(item.clone());
             }
         }
-        for prev in &previous {
-            if !self.index.contains_key(&prev.id) {
-                diff.removed.push(prev.id.clone());
-            }
-        }
+        diff.removed = previous.iter().filter(|p| !ids.contains(p.id.as_str())).map(|p| p.id.clone()).collect();
         diff
     }
 
@@ -392,7 +464,7 @@ mod tests {
             {"id":"image:1","path":"/sdcard/DCIM/a.jpg","name":"a.jpg","kind":"image","taken":1700000000000,"width":1000,"height":800,"bucket":"Camera","bucketPath":"/sdcard/DCIM"},
             {"id":"image:2","path":"/sdcard/DCIM/b.jpg","name":"b.jpg","kind":"image","taken":1800000000000,"width":1000,"height":800,"bucket":"Camera","bucketPath":"/sdcard/DCIM"}
         ]}"#;
-        cat.ingest(parse_scan(json).unwrap());
+        cat.ingest(parse_scan(json).unwrap(), 1);
         let vis = cat.visible(Some("image"), "", false);
         assert_eq!(vis.len(), 2);
         assert_eq!(vis[0].id, "image:2");
@@ -405,5 +477,57 @@ mod tests {
         // 2023-11-14 00:00:00 UTC ~= 1_700_000_000
         let (y, m, d) = ymd(1_700_000_000_000);
         assert_eq!((y, m, d), (2023, 11, 14));
+    }
+
+    fn file(id: &str, path: &str, size: u64) -> MediaItem {
+        let json = json!({"id": id, "path": path, "name": path, "kind": "image", "size": size, "taken": 5});
+        serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn flags_return_with_the_file() {
+        let mut cat = Catalog::default();
+        cat.ingest(vec![file("image:1", "/a", 1), file("image:2", "/b", 2)], 1);
+        cat.get_mut("image:1").unwrap().favorite = true;
+        // The card is out: the file is not listed. Its id is given to another file meanwhile.
+        let diff = cat.ingest(vec![file("image:1", "/c", 9)], 2);
+        assert_eq!(cat.items.len(), 1);
+        assert!(!cat.get("image:1").unwrap().favorite);
+        assert_eq!(diff.renamed["image:1"], "image:1~1");
+        // The card is back under a new id.
+        let diff = cat.ingest(vec![file("image:1", "/c", 9), file("image:7", "/a", 1)], 3);
+        assert!(cat.get("image:7").unwrap().favorite);
+        assert_eq!(cat.get("image:7").unwrap().missing_since, 0);
+        assert_eq!(diff.renamed["image:1~1"], "image:7");
+        assert_eq!(cat.missing.len(), 1);
+        // A year later the rest is forgotten.
+        let diff = cat.ingest(vec![file("image:7", "/a", 1)], KEEP_MISSING_MS * 2);
+        assert!(diff.forgotten.contains("image:2"));
+    }
+
+    #[test]
+    fn rename_and_swapped_ids_keep_flags() {
+        let mut cat = Catalog::default();
+        cat.ingest(vec![file("image:1", "/a", 1), file("image:2", "/b", 2)], 1);
+        cat.get_mut("image:1").unwrap().favorite = true;
+        cat.ingest(vec![file("image:2", "/a", 1), file("image:1", "/b", 2)], 2);
+        assert!(cat.get("image:2").unwrap().favorite && !cat.get("image:1").unwrap().favorite);
+        cat.ingest(vec![file("image:2", "/new-name", 1), file("image:1", "/b", 2)], 3);
+        assert!(cat.get("image:2").unwrap().favorite);
+        assert!(cat.missing.is_empty());
+        let same = cat.ingest(vec![file("image:2", "/new-name", 1), file("image:1", "/b", 2)], 4);
+        assert!(same.changed.is_empty() && same.removed.is_empty() && same.renamed.is_empty());
+    }
+
+    #[test]
+    fn trashed_file_survives_id_reuse() {
+        let mut cat = Catalog::default();
+        cat.ingest(vec![file("image:1", "/a", 1)], 1);
+        let item = cat.get_mut("image:1").unwrap();
+        item.trashed = true;
+        item.path = "/trash/1".into();
+        cat.ingest(vec![file("image:1", "/other", 1)], 2);
+        assert_eq!(cat.items.iter().filter(|i| i.trashed).count(), 1);
+        assert_eq!(cat.visible(None, "", false).len(), 1);
     }
 }

@@ -263,6 +263,7 @@ mod tests {
             trashed: false,
             trash_path: String::new(),
             original_path: String::new(),
+            missing_since: 0,
         }
     }
 

@@ -1,6 +1,6 @@
 //! SQLite persistence. The in-memory model stays the source for reads; only changed rows are written.
 
-use crate::catalog::{Catalog, MediaItem};
+use crate::catalog::{Catalog, Diff, MediaItem};
 use crate::faces::{FaceDb, FaceSample, Person};
 use crate::prefs::MusicPrefs;
 use rusqlite::{params, Connection, ErrorCode, OptionalExtension};
@@ -91,7 +91,8 @@ fn try_open(dir: &Path) -> Result<Loaded, Failure> {
     let store = Store { conn, dir: dir.to_path_buf() };
     let version: i32 = store.conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     let warning = if version == 0 { store.create_and_import()? } else { None };
-    let mut catalog = Catalog { items: store.load_items()?, ..Default::default() };
+    let (missing, items) = store.load_items()?.into_iter().partition(|i| i.missing_since > 0);
+    let mut catalog = Catalog { items, missing, ..Default::default() };
     catalog.rebuild_index();
     let prefs = store.load_prefs()?;
     let mut faces = store.load_faces()?;
@@ -280,6 +281,25 @@ impl Store {
                 self.conn.execute("DELETE FROM items WHERE id=?1", [id]).map_err(text)?;
             }
             self.put_items(changed)
+        })
+    }
+
+    /// Stores a merged scan. Faces and preferences are passed only when media ids changed.
+    pub fn save_scan(&self, diff: &Diff, relinked: Option<(&FaceDb, &MusicPrefs)>) -> Result<(), String> {
+        self.transaction(|| {
+            for id in &diff.removed {
+                self.conn.execute("DELETE FROM items WHERE id=?1", [id]).map_err(text)?;
+            }
+            self.put_items(diff.changed.iter())?;
+            if let Some((faces, prefs)) = relinked {
+                self.conn
+                    .execute_batch("DELETE FROM faces; DELETE FROM people; DELETE FROM indexed;")
+                    .map_err(text)?;
+                self.put_faces(&faces.faces, faces.indexed_media.iter())?;
+                self.put_people(&[], &faces.people)?;
+                self.put_prefs(prefs)?;
+            }
+            Ok(())
         })
     }
 

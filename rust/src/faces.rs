@@ -102,6 +102,30 @@ impl FaceDb {
         self.faces.len()
     }
 
+    /// Follows files whose ids changed and drops the ones forgotten by the catalog.
+    pub fn follow(&mut self, renamed: &HashMap<String, String>, forgotten: &HashSet<String>) {
+        let moved = |id: &String| renamed.get(id).unwrap_or(id).clone();
+        // Face keys are built from media ids, so they have to change together.
+        let mut keys: HashMap<String, String> = HashMap::new();
+        self.faces.retain(|f| !forgotten.contains(&f.media_id));
+        for face in &mut self.faces {
+            face.media_id = moved(&face.media_id);
+            let key = format!("{}:{}", face.media_id, face.index);
+            keys.insert(std::mem::replace(&mut face.key, key.clone()), key);
+        }
+        self.indexed_media =
+            self.indexed_media.iter().filter(|id| !forgotten.contains(*id)).map(moved).collect();
+        for person in &mut self.people {
+            person.face_keys = person.face_keys.iter().filter_map(|k| keys.get(k).cloned()).collect();
+            person.cover_media_id = if forgotten.contains(&person.cover_media_id) {
+                String::new()
+            } else {
+                moved(&person.cover_media_id)
+            };
+        }
+        self.people.retain(|p| !p.face_keys.is_empty());
+    }
+
     /// Gives a fresh id to people that share one (older versions could produce duplicates).
     pub fn repair_ids(&mut self) -> bool {
         let mut next = next_id(&self.people);
@@ -174,19 +198,36 @@ impl FaceDb {
     }
 
     pub fn people_json(&self, catalog: &Catalog) -> Value {
-        let mut people: Vec<&Person> = self.people.iter().filter(|p| !p.hidden).collect();
-        people.sort_by(|a, b| b.face_keys.len().cmp(&a.face_keys.len()));
+        // Only photos that are in the library now: deleted and trashed ones do not count.
+        let media: HashMap<&str, &str> = self
+            .faces
+            .iter()
+            .filter(|f| catalog.get(&f.media_id).is_some_and(|m| !m.trashed))
+            .map(|f| (f.key.as_str(), f.media_id.as_str()))
+            .collect();
+        let mut people: Vec<(&Person, Vec<&str>)> = self
+            .people
+            .iter()
+            .filter(|p| !p.hidden)
+            .map(|p| {
+                let mut seen = HashSet::new();
+                let ids = p.face_keys.iter().filter_map(|k| media.get(k.as_str()).copied());
+                (p, ids.filter(|id| seen.insert(*id)).collect::<Vec<_>>())
+            })
+            .filter(|(_, ids)| !ids.is_empty())
+            .collect();
+        people.sort_by(|a, b| b.1.len().cmp(&a.1.len()));
         json!({
-            "people": people.iter().map(|p| {
-                let cover = catalog.get(&p.cover_media_id);
+            "people": people.iter().map(|(p, ids)| {
+                let cover = if ids.contains(&p.cover_media_id.as_str()) { p.cover_media_id.as_str() } else { ids[0] };
                 json!({
                     "id": p.id,
                     "name": if p.name.is_empty() { "Без имени" } else { p.name.as_str() },
                     "named": !p.name.is_empty(),
                     "hidden": p.hidden,
-                    "count": p.face_keys.len(),
-                    "coverId": p.cover_media_id,
-                    "coverPath": cover.map(|c| c.path.clone()).unwrap_or_default(),
+                    "count": ids.len(),
+                    "coverId": cover,
+                    "coverPath": catalog.get(cover).map(|c| c.path.as_str()).unwrap_or_default(),
                 })
             }).collect::<Vec<_>>(),
             "indexed": self.indexed_media.len(),
@@ -421,5 +462,18 @@ mod tests {
         assert_eq!(db.person_media_ids(&id), ["a", "c"]);
         assert_eq!(db.person_media_ids("person-1"), ["b"]);
         assert_eq!(db.people[0].cover_media_id, "b");
+    }
+
+    #[test]
+    fn follows_swapped_and_forgotten_media() {
+        let mut db = FaceDb::default();
+        for (m, e) in [("a", "[1,0,0]"), ("b", "[0,1,0]"), ("c", "[0,0,1]")] {
+            db.ingest(&parse_batch(&face(m, e)).unwrap());
+        }
+        let renamed = HashMap::from([("a".to_string(), "b".to_string()), ("b".to_string(), "a".to_string())]);
+        db.follow(&renamed, &HashSet::from(["c".to_string()]));
+        assert_eq!(db.person_media_ids("person-1"), ["b"]);
+        assert_eq!(db.person_media_ids("person-2"), ["a"]);
+        assert_eq!((db.people.len(), db.faces.len()), (2, 2));
     }
 }

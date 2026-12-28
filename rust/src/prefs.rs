@@ -26,6 +26,13 @@ impl MusicPrefs {
         self.tracks.get(track_id).copied().unwrap_or(true)
     }
 
+    pub fn follow(&mut self, renamed: &HashMap<String, String>) {
+        self.tracks = std::mem::take(&mut self.tracks)
+            .into_iter()
+            .map(|(id, on)| (renamed.get(&id).cloned().unwrap_or(id), on))
+            .collect();
+    }
+
     pub fn set_folder(&mut self, path: &str, enabled: bool) {
         self.folders.insert(path.to_string(), enabled);
     }

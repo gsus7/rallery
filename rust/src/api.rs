@@ -90,13 +90,20 @@ pub fn ingest_catalog(payload: &str) -> ApiResult {
     let scanned = catalog::parse_scan(payload)?;
     let mut guard = state_mut()?;
     let state = guard.as_mut().unwrap();
-    let diff = state.catalog.ingest(scanned);
-    state
-        .store
-        .save_items(diff.changed.iter().filter_map(|id| state.catalog.get(id)), &diff.removed)?;
+    let diff = state.catalog.ingest(scanned, now_ms());
+    let relink = !diff.renamed.is_empty() || !diff.forgotten.is_empty();
+    if relink {
+        state.faces.follow(&diff.renamed, &diff.forgotten);
+        state.prefs.follow(&diff.renamed);
+    }
+    state.store.save_scan(&diff, relink.then_some((&state.faces, &state.prefs)))?;
     // A missing backup must not break the scan itself.
     let _ = state.store.backup_if_stale();
-    Ok(json!({ "ok": true, "count": state.catalog.items.len() }))
+    Ok(json!({
+        "ok": true,
+        "count": state.catalog.items.len(),
+        "changed": diff.changed.len() + diff.removed.len(),
+    }))
 }
 
 pub fn list_items(kind: &str, query: &str, offset: i32, limit: i32, include_hidden: bool) -> ApiResult {
@@ -581,6 +588,12 @@ mod tests {
         ingest_catalog(&scan(&dir, 1)).unwrap();
         assert_eq!(favorites("").unwrap()["total"], 1);
         assert_eq!(list_items("image", "", 0, 50, false).unwrap()["total"], 1);
+        // Everything vanishes for a while; the flag comes back with the file even after a restart.
+        ingest_catalog(r#"{"items":[]}"#).unwrap();
+        start(&dir);
+        assert_eq!(favorites("").unwrap()["total"], 0);
+        ingest_catalog(&scan(&dir, 1)).unwrap();
+        assert_eq!(favorites("").unwrap()["total"], 1);
         restore(r#"["image:1"]"#).unwrap();
         assert!(dir.join("1.jpg").exists());
         start(&dir);
