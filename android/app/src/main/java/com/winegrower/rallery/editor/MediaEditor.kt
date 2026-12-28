@@ -8,58 +8,166 @@ import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.RectF
+import android.media.ExifInterface
 import android.net.Uri
 import androidx.media3.common.MediaItem
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.roundToInt
+import kotlin.math.sin
+
+/** Settings of the adjust tab. */
+data class Adjustments(
+    val rotate: Float = 0f,
+    val flip: Boolean = false,
+    val brightness: Float = 0f,
+    val contrast: Float = 1f,
+    val saturation: Float = 1f,
+) {
+    fun colorMatrix(): FloatArray {
+        val t = brightness * 255f
+        val c = contrast
+        return ColorMatrix().apply {
+            setSaturation(saturation)
+            postConcat(
+                ColorMatrix(
+                    floatArrayOf(
+                        c, 0f, 0f, 0f, t,
+                        0f, c, 0f, 0f, t,
+                        0f, 0f, c, 0f, t,
+                        0f, 0f, 0f, 1f, 0f,
+                    ),
+                ),
+            )
+        }.array
+    }
+}
+
+/** Width and height of the box around a [width] x [height] image turned by [degrees]. */
+fun rotatedSize(width: Float, height: Float, degrees: Float): Pair<Float, Float> {
+    val angle = Math.toRadians(degrees.toDouble())
+    val cos = abs(cos(angle)).toFloat()
+    val sin = abs(sin(angle)).toFloat()
+    return (width * cos + height * sin) to (width * sin + height * cos)
+}
 
 object MediaEditor {
-    fun load(path: String): Bitmap? = BitmapFactory.decodeFile(path)
+    private const val PREVIEW_PX = 2048
 
-    fun apply(
-        src: Bitmap,
-        rotate: Float,
-        flipH: Boolean,
-        brightness: Float,
-        contrast: Float,
-        saturation: Float,
-    ): Bitmap {
-        val matrix = Matrix().apply {
-            postRotate(rotate)
-            if (flipH) postScale(-1f, 1f)
+    /** A copy small enough to draw on every slider move. */
+    suspend fun preview(path: String): Bitmap? = withContext(Dispatchers.IO) {
+        runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, bounds)
+            var sample = 1
+            while (max(bounds.outWidth, bounds.outHeight) / sample > PREVIEW_PX) sample *= 2
+            decode(path, sample)
+        }.getOrNull()
+    }
+
+    suspend fun saveAdjusted(original: File, adjustments: Adjustments): File =
+        saveFull(original) { render(it, adjustments) }
+
+    /** Cuts [area], given in fractions of the width and height, out of the original. */
+    suspend fun saveCropped(original: File, area: RectF): File = saveFull(original) { src ->
+        val left = (area.left * src.width).roundToInt().coerceIn(0, src.width - 1)
+        val top = (area.top * src.height).roundToInt().coerceIn(0, src.height - 1)
+        val right = (area.right * src.width).roundToInt().coerceIn(left + 1, src.width)
+        val bottom = (area.bottom * src.height).roundToInt().coerceIn(top + 1, src.height)
+        Bitmap.createBitmap(src, left, top, right - left, bottom - top)
+    }
+
+    /** Works on the original at full size; a very large one is halved if memory runs out. */
+    private suspend fun saveFull(original: File, edit: (Bitmap) -> Bitmap): File = withContext(Dispatchers.IO) {
+        val result = editFull(original, edit)
+        write(original, result).also { result.recycle() }
+    }
+
+    private fun editFull(original: File, edit: (Bitmap) -> Bitmap): Bitmap {
+        var sample = 1
+        while (true) {
+            var src: Bitmap? = null
+            var result: Bitmap? = null
+            try {
+                src = decode(original.path, sample) ?: error("Не удалось прочитать фото")
+                result = edit(src)
+                return result
+            } catch (e: OutOfMemoryError) {
+                if (sample >= 8) throw IllegalStateException("Не хватает памяти для этого фото", e)
+                sample *= 2
+            } finally {
+                if (src != result) src?.recycle()
+            }
         }
-        val rotated = Bitmap.createBitmap(src, 0, 0, src.width, src.height, matrix, true)
-        val out = Bitmap.createBitmap(rotated.width, rotated.height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(out)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        val cm = ColorMatrix()
-        cm.setSaturation(saturation)
-        val c = contrast
-        val t = brightness * 255f
-        val scale = ColorMatrix(
-            floatArrayOf(
-                c, 0f, 0f, 0f, t,
-                0f, c, 0f, 0f, t,
-                0f, 0f, c, 0f, t,
-                0f, 0f, 0f, 1f, 0f,
-            ),
-        )
-        cm.postConcat(scale)
-        paint.colorFilter = ColorMatrixColorFilter(cm)
-        canvas.drawBitmap(rotated, 0f, 0f, paint)
+    }
+
+    suspend fun saveCopy(original: File, bitmap: Bitmap): File = withContext(Dispatchers.IO) { write(original, bitmap) }
+
+    private fun decode(path: String, sample: Int): Bitmap? {
+        val bitmap = BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
+        // The decoder ignores the orientation the camera wrote down.
+        val matrix = orientation(path)
+        if (matrix.isIdentity) return bitmap
+        return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true).also {
+            if (it != bitmap) bitmap.recycle()
+        }
+    }
+
+    private fun orientation(path: String): Matrix {
+        val value = runCatching {
+            ExifInterface(path).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+        return Matrix().apply {
+            when (value) {
+                ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> postScale(-1f, 1f)
+                ExifInterface.ORIENTATION_ROTATE_180 -> postRotate(180f)
+                ExifInterface.ORIENTATION_FLIP_VERTICAL -> postScale(1f, -1f)
+                ExifInterface.ORIENTATION_TRANSPOSE -> { postRotate(90f); postScale(-1f, 1f) }
+                ExifInterface.ORIENTATION_ROTATE_90 -> postRotate(90f)
+                ExifInterface.ORIENTATION_TRANSVERSE -> { postRotate(270f); postScale(-1f, 1f) }
+                ExifInterface.ORIENTATION_ROTATE_270 -> postRotate(270f)
+            }
+        }
+    }
+
+    private fun render(src: Bitmap, adjustments: Adjustments): Bitmap {
+        val (width, height) = rotatedSize(src.width.toFloat(), src.height.toFloat(), adjustments.rotate)
+        val out = Bitmap.createBitmap(width.roundToInt().coerceAtLeast(1), height.roundToInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+        val matrix = Matrix().apply {
+            postTranslate(-src.width / 2f, -src.height / 2f)
+            postRotate(adjustments.rotate)
+            if (adjustments.flip) postScale(-1f, 1f)
+            postTranslate(out.width / 2f, out.height / 2f)
+        }
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        paint.colorFilter = ColorMatrixColorFilter(adjustments.colorMatrix())
+        Canvas(out).drawBitmap(src, matrix, paint)
         return out
     }
 
-    fun saveCopy(original: File, bitmap: Bitmap): File {
+    private fun write(original: File, bitmap: Bitmap): File {
         val dest = unique(original.parentFile ?: original, original.nameWithoutExtension + "_edit.jpg")
-        dest.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 92, it) }
-        return dest
+        try {
+            val written = dest.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+            check(written) { "Не удалось сохранить фото" }
+            return dest
+        } catch (e: Throwable) {
+            // Do not leave a broken file in the gallery.
+            dest.delete()
+            throw e
+        }
     }
 
     suspend fun trimVideo(context: Context, source: File, startMs: Long, endMs: Long, mute: Boolean): File {
@@ -74,6 +182,7 @@ object MediaEditor {
                     result: ExportResult,
                     exception: ExportException,
                 ) {
+                    dest.delete()
                     if (cont.isActive) cont.resumeWithException(exception)
                 }
             }).build()
@@ -88,7 +197,10 @@ object MediaEditor {
                 .build()
             val edited = EditedMediaItem.Builder(media).setRemoveAudio(mute).build()
             transformer.start(edited, dest.absolutePath)
-            cont.invokeOnCancellation { transformer.cancel() }
+            cont.invokeOnCancellation {
+                transformer.cancel()
+                dest.delete()
+            }
         }
     }
 
