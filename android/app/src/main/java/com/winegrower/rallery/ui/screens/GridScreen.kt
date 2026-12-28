@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -62,6 +63,7 @@ import coil.compose.AsyncImage
 import com.winegrower.rallery.core.MediaItem
 import com.winegrower.rallery.core.thumbRequest
 import com.winegrower.rallery.ui.AppViewModel
+import com.winegrower.rallery.ui.FastScroller
 import com.winegrower.rallery.ui.MediaActions
 import com.winegrower.rallery.ui.Screen
 import com.winegrower.rallery.ui.theme.Palette
@@ -146,55 +148,64 @@ fun GridScreen(
         if (items.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Пока пусто") }
         } else {
-            LazyVerticalGrid(columns = GridCells.Adaptive(if (documents) 140.dp else 108.dp), modifier = Modifier.fillMaxSize()) {
-                grouped.forEach { (day, group) ->
-                    item(span = { GridItemSpan(maxLineSpan) }) {
-                        val dayIds = remember(group) { group.map { it.id }.toSet() }
-                        // While selecting, a tap on the date takes the whole day.
-                        val pickDay = Modifier.clickable {
-                            picked = if (picked.containsAll(dayIds)) picked - dayIds else picked + dayIds
+            val gridState = rememberLazyGridState()
+            // Position of every date header, to name the place under the fast-scroll handle.
+            val starts = remember(grouped) { grouped.runningFold(0) { at, (_, group) -> at + group.size + 1 }.dropLast(1) }
+            Box(Modifier.fillMaxSize()) {
+                LazyVerticalGrid(columns = GridCells.Adaptive(if (documents) 140.dp else 108.dp), state = gridState, modifier = Modifier.fillMaxSize()) {
+                    grouped.forEach { (day, group) ->
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            val dayIds = remember(group) { group.map { it.id }.toSet() }
+                            // While selecting, a tap on the date takes the whole day.
+                            val pickDay = Modifier.clickable {
+                                picked = if (picked.containsAll(dayIds)) picked - dayIds else picked + dayIds
+                            }
+                            Text(
+                                day,
+                                modifier = (if (picked.isNotEmpty()) pickDay else Modifier).padding(12.dp, 10.dp, 12.dp, 4.dp),
+                                color = Palette.sand,
+                            )
                         }
-                        Text(
-                            day,
-                            modifier = (if (picked.isNotEmpty()) pickDay else Modifier).padding(12.dp, 10.dp, 12.dp, 4.dp),
-                            color = Palette.sand,
-                        )
-                    }
-                    items(group, key = { it.id }) { item ->
-                        Box(
-                            Modifier
-                                .padding(2.dp)
-                                .aspectRatio(1f)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(Palette.card)
-                                .combinedClickable(
-                                    onClick = {
-                                        if (marked != null) toggle(item.id)
-                                        else if (item.kind == "document") vm.open(Screen.Document(item))
-                                        else if (item.kind == "audio") vm.playAudio(item)
-                                        else vm.open(Screen.Viewer(ids, ids.indexOf(item.id).coerceAtLeast(0)))
-                                    },
-                                    onLongClick = { toggle(item.id) },
-                                ),
-                        ) {
-                            if (item.kind == "image" || item.kind == "video") {
-                                AsyncImage(remember(item) { thumbRequest(context, item) }, item.name, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                            } else {
-                                Text(item.name, Modifier.padding(8.dp).align(Alignment.Center), maxLines = 4, overflow = TextOverflow.Ellipsis)
-                            }
-                            if (item.favorite) {
-                                Icon(Icons.Filled.Favorite, null, tint = Palette.danger, modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).size(16.dp))
-                            }
-                            if (marked != null && item.id in marked) {
-                                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)), contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Filled.CheckCircle, "Выбрано", tint = Color.White)
+                        items(group, key = { it.id }) { item ->
+                            Box(
+                                Modifier
+                                    .padding(2.dp)
+                                    .aspectRatio(1f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Palette.card)
+                                    .combinedClickable(
+                                        onClick = {
+                                            if (marked != null) toggle(item.id)
+                                            else if (item.kind == "document") vm.open(Screen.Document(item))
+                                            else if (item.kind == "audio") vm.playAudio(item)
+                                            else vm.open(Screen.Viewer(ids, ids.indexOf(item.id).coerceAtLeast(0)))
+                                        },
+                                        onLongClick = { toggle(item.id) },
+                                    ),
+                            ) {
+                                if (item.kind == "image" || item.kind == "video") {
+                                    AsyncImage(remember(item) { thumbRequest(context, item) }, item.name, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                                } else {
+                                    Text(item.name, Modifier.padding(8.dp).align(Alignment.Center), maxLines = 4, overflow = TextOverflow.Ellipsis)
+                                }
+                                if (item.favorite) {
+                                    Icon(Icons.Filled.Favorite, null, tint = Palette.danger, modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).size(16.dp))
+                                }
+                                if (marked != null && item.id in marked) {
+                                    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)), contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Filled.CheckCircle, "Выбрано", tint = Color.White)
+                                    }
+                                }
+                                if (item.kind == "video") {
+                                    Text("▶", color = Color.White, modifier = Modifier.align(Alignment.BottomStart).padding(6.dp))
                                 }
                             }
-                            if (item.kind == "video") {
-                                Text("▶", color = Color.White, modifier = Modifier.align(Alignment.BottomStart).padding(6.dp))
-                            }
                         }
                     }
+                }
+                FastScroller(gridState) { index ->
+                    val found = starts.binarySearch(index)
+                    grouped[(if (found >= 0) found else -found - 2).coerceIn(grouped.indices)].first
                 }
             }
         }
