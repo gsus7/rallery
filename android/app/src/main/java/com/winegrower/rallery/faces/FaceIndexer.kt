@@ -5,10 +5,12 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.MediaMetadataRetriever
+import android.util.Log
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetectorOptions
 import com.winegrower.rallery.core.MediaRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
@@ -50,32 +52,40 @@ class FaceIndexer(private val context: Context, private val repo: MediaRepositor
             val path = obj.getString("path")
             val kind = obj.getString("kind")
             mediaIds.put(id)
-            val bitmap = loadBitmap(path, kind) ?: continue
             try {
-                val detected = detector.process(InputImage.fromBitmap(bitmap, 0)).await()
-                detected.forEachIndexed { index, face ->
-                    val box = face.boundingBox
-                    val crop = cropFace(bitmap, box.left, box.top, box.right, box.bottom) ?: return@forEachIndexed
-                    val embedding = embed(crop)
-                    crop.recycle()
-                    faces.put(
-                        JSONObject()
-                            .put("key", "$id:$index")
-                            .put("mediaId", id)
-                            .put("index", index)
-                            .put("x", box.left.toFloat() / bitmap.width)
-                            .put("y", box.top.toFloat() / bitmap.height)
-                            .put("w", box.width().toFloat() / bitmap.width)
-                            .put("h", box.height().toFloat() / bitmap.height)
-                            .put("embedding", JSONArray().also { arr -> embedding.forEach { arr.put(it.toDouble()) } }),
-                    )
-                }
-            } finally {
-                bitmap.recycle()
+                findFaces(id, path, kind).forEach { faces.put(it) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // One unreadable file must not stop the whole library.
+                Log.w("FaceIndexer", "Skipped $id", e)
             }
         }
         repo.ingestFaces(JSONObject().put("faces", faces).put("mediaIds", mediaIds).toString())
         items.length()
+    }
+
+    private suspend fun findFaces(id: String, path: String, kind: String): List<JSONObject> {
+        val bitmap = loadBitmap(path, kind) ?: return emptyList()
+        try {
+            return detector.process(InputImage.fromBitmap(bitmap, 0)).await().mapIndexedNotNull { index, face ->
+                val box = face.boundingBox
+                val crop = cropFace(bitmap, box.left, box.top, box.right, box.bottom) ?: return@mapIndexedNotNull null
+                val embedding = embed(crop)
+                crop.recycle()
+                JSONObject()
+                    .put("key", "$id:$index")
+                    .put("mediaId", id)
+                    .put("index", index)
+                    .put("x", box.left.toFloat() / bitmap.width)
+                    .put("y", box.top.toFloat() / bitmap.height)
+                    .put("w", box.width().toFloat() / bitmap.width)
+                    .put("h", box.height().toFloat() / bitmap.height)
+                    .put("embedding", JSONArray().also { arr -> embedding.forEach { arr.put(it.toDouble()) } })
+            }
+        } finally {
+            bitmap.recycle()
+        }
     }
 
     fun close() {
@@ -117,16 +127,11 @@ class FaceIndexer(private val context: Context, private val repo: MediaRepositor
         if (interpreter != null) {
             val input = bitmapBuffer(face, interpreter)
             val outShape = interpreter.getOutputTensor(0).shape()
-            val dim = outShape.last()
-            return if (outShape.size == 2 && outShape[0] == 2) {
-                val output = Array(2) { FloatArray(dim) }
-                interpreter.run(arrayOf(input, input), output)
-                output[0]
-            } else {
-                val output = Array(1) { FloatArray(dim) }
-                interpreter.run(input, output)
-                output[0]
-            }
+            val output = Array(outShape[0]) { FloatArray(outShape.last()) }
+            // The bundled model compares two images: give it the same face twice and take the first result.
+            val inputs = Array<Any>(interpreter.inputTensorCount) { input.duplicate().order(ByteOrder.nativeOrder()) }
+            interpreter.runForMultipleInputsOutputs(inputs, mapOf<Int, Any>(0 to output))
+            return output[0]
         }
         return fallbackEmbedding(face)
     }
@@ -134,7 +139,7 @@ class FaceIndexer(private val context: Context, private val repo: MediaRepositor
     private fun bitmapBuffer(bitmap: Bitmap, interpreter: Interpreter): ByteBuffer {
         val shape = interpreter.getInputTensor(0).shape()
         val nchw = shape.size == 4 && shape[1] == 3
-        val buf = ByteBuffer.allocateDirect(1 * 112 * 112 * 3 * 4).order(ByteOrder.nativeOrder())
+        val buf = ByteBuffer.allocateDirect(112 * 112 * 3 * 4).order(ByteOrder.nativeOrder())
         val pixels = IntArray(112 * 112)
         bitmap.getPixels(pixels, 0, 112, 0, 0, 112, 112)
         if (nchw) {
