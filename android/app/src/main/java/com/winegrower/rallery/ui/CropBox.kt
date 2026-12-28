@@ -30,18 +30,20 @@ private data class Grip(val left: Boolean, val top: Boolean, val right: Boolean,
 
 /**
  * Crop frame over a picture of the given [content] size, painted by [draw] into the rectangle it receives.
- * [area] is in fractions of the picture, from 0 to 1.
+ * [area] is in fractions of the picture, from 0 to 1. [ratio], if any, is the fixed width to height of the frame.
  */
 @Composable
 fun CropBox(
     content: Size,
     area: Rect,
+    ratio: Float?,
     modifier: Modifier,
     draw: DrawScope.(Rect) -> Unit,
     onEnd: () -> Unit,
     onChange: (Rect) -> Unit,
 ) {
     val current by rememberUpdatedState(area)
+    val shape by rememberUpdatedState(ratio?.let { it * content.height / content.width })
     val change by rememberUpdatedState(onChange)
     val end by rememberUpdatedState(onEnd)
     Canvas(
@@ -55,7 +57,7 @@ fun CropBox(
                     grip?.let {
                         event.consume()
                         val box = fitted(content, size.toSizeF())
-                        change(drag(current, it, delta.x / box.width, delta.y / box.height))
+                        change(drag(current, it, delta.x / box.width, delta.y / box.height, shape))
                     }
                 },
             )
@@ -112,14 +114,30 @@ private fun gripAt(point: Offset, frame: Rect, reach: Float): Grip? {
     )
 }
 
-private fun drag(area: Rect, grip: Grip, dx: Float, dy: Float): Rect {
+private fun drag(area: Rect, grip: Grip, dx: Float, dy: Float, shape: Float?): Rect {
     if (grip.whole) {
         return area.translate(dx.coerceIn(-area.left, 1f - area.right), dy.coerceIn(-area.top, 1f - area.bottom))
     }
+    if (shape != null) return dragShaped(area, grip, dx, dy, shape)
     return Rect(
         left = if (grip.left) (area.left + dx).coerceIn(0f, area.right - MIN_SIDE) else area.left,
         top = if (grip.top) (area.top + dy).coerceIn(0f, area.bottom - MIN_SIDE) else area.top,
         right = if (grip.right) (area.right + dx).coerceIn(area.left + MIN_SIDE, 1f) else area.right,
         bottom = if (grip.bottom) (area.bottom + dy).coerceIn(area.top + MIN_SIDE, 1f) else area.bottom,
     )
+}
+
+/** Resizes around the opposite corner, or around the middle of the opposite side. [shape] is in fractions too. */
+private fun dragShaped(area: Rect, grip: Grip, dx: Float, dy: Float, shape: Float): Rect {
+    val byX = area.width + if (grip.left) -dx else if (grip.right) dx else 0f
+    val byY = (area.height + if (grip.top) -dy else if (grip.bottom) dy else 0f) * shape
+    val wanted = if (abs(byX - area.width) >= abs(byY - area.width)) byX else byY
+    val roomX = if (grip.left) area.right else if (grip.right) 1f - area.left else 2 * min(area.center.x, 1f - area.center.x)
+    val roomY = if (grip.top) area.bottom else if (grip.bottom) 1f - area.top else 2 * min(area.center.y, 1f - area.center.y)
+    val most = min(roomX, roomY * shape)
+    val width = wanted.coerceIn(min(most, MIN_SIDE * maxOf(1f, shape)), most)
+    val height = width / shape
+    val left = if (grip.left) area.right - width else if (grip.right) area.left else area.center.x - width / 2
+    val top = if (grip.top) area.bottom - height else if (grip.bottom) area.top else area.center.y - height / 2
+    return Rect(Offset(left, top), Size(width, height))
 }

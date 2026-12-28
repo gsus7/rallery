@@ -2,6 +2,7 @@ package com.winegrower.rallery.editor
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
@@ -9,6 +10,11 @@ import android.graphics.Path
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.RectF
+import android.graphics.Typeface
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -33,6 +39,41 @@ sealed interface LayerContent {
 
     /** Another image, centred on zero; [width] and [height] are those of its preview. */
     data class Picture(val path: String, val width: Int, val height: Int) : LayerContent
+
+    /** Lines of text centred on zero, optionally on a plate that keeps them readable over any photo. */
+    data class Label(val text: String, val color: Int, val bold: Boolean, val plate: Boolean) : LayerContent {
+        private val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).also {
+            it.textSize = TEXT_SIZE
+            it.color = color
+            it.typeface = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        }
+        private val layout: StaticLayout = run {
+            val width = ceil(Layout.getDesiredWidth(text, paint)).toInt().coerceAtLeast(1)
+            StaticLayout.Builder.obtain(text, 0, text.length, paint, width)
+                .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                .build()
+        }
+
+        fun bounds(): RectF {
+            val width = layout.width + TEXT_SIZE * 0.6f
+            val height = layout.height + TEXT_SIZE * 0.3f
+            return RectF(-width / 2, -height / 2, width / 2, height / 2)
+        }
+
+        fun draw(canvas: Canvas) {
+            if (plate) {
+                val dark = Color.luminance(color) > 0.4f
+                val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = if (dark) 0xCC000000.toInt() else 0xCCFFFFFF.toInt() }
+                canvas.drawRoundRect(bounds(), TEXT_SIZE * 0.25f, TEXT_SIZE * 0.25f, fill)
+            }
+            canvas.translate(-layout.width / 2f, -layout.height / 2f)
+            layout.draw(canvas)
+        }
+    }
+
+    private companion object {
+        const val TEXT_SIZE = 100f
+    }
 }
 
 /** [matrix] places the layer on the photo, so layers follow it when it is turned, mirrored or cropped. */
@@ -48,6 +89,7 @@ data class Layer(
     fun bounds(): RectF? = when (content) {
         is LayerContent.Picture ->
             RectF(-content.width / 2f, -content.height / 2f, content.width / 2f, content.height / 2f)
+        is LayerContent.Label -> content.bounds()
         is LayerContent.Drawing -> {
             var all: RectF? = null
             for (stroke in content.strokes) {
@@ -61,6 +103,9 @@ data class Layer(
     }
 }
 
+/** Fixed shape of the crop frame: [value] is its width divided by its height. */
+data class CropRatio(val name: String, val value: Float)
+
 /**
  * Everything done to a photo of [width] x [height] pixels. It never changes in place, so undo only has
  * to keep the previous versions. [crop] is in fractions of the turned photo.
@@ -70,6 +115,7 @@ data class EditorDocument(
     val height: Int,
     val adjustments: Adjustments = Adjustments(),
     val crop: RectF = RectF(0f, 0f, 1f, 1f),
+    val ratio: CropRatio? = null,
     val layers: List<Layer> = emptyList(),
 ) {
     /** The turned photo with nothing cut off, in pixels. */
@@ -112,7 +158,34 @@ data class EditorDocument(
         return copy(
             adjustments = adjustments.copy(rotate = if (degrees > 180f) degrees - 360f else if (degrees < -180f) degrees + 360f else degrees),
             crop = RectF(1 - crop.bottom, crop.left, 1 - crop.top, crop.right),
+            ratio = ratio?.let { it.copy(value = 1 / it.value) },
         )
+    }
+
+    /** Turns the photo by any angle. A frame of a fixed shape keeps its size in pixels, so it stays that shape. */
+    fun rotate(degrees: Float): EditorDocument {
+        val old = box()
+        val turned = copy(adjustments = adjustments.copy(rotate = degrees))
+        if (ratio == null) return turned
+        return turned.copy(crop = turned.frame(crop.width() * old.right, crop.height() * old.bottom))
+    }
+
+    /** The largest frame of the given shape around the middle of the present one; null frees the shape. */
+    fun withRatio(ratio: CropRatio?): EditorDocument {
+        if (ratio == null) return copy(ratio = null)
+        val box = box()
+        return copy(ratio = ratio, crop = frame(box.bottom * ratio.value, box.bottom))
+    }
+
+    /** A crop frame of this size in pixels, shrunk and moved as little as needed to fit into the photo. */
+    private fun frame(width: Float, height: Float): RectF {
+        val box = box()
+        val shrink = minOf(1f, box.right / width, box.bottom / height)
+        val w = (width * shrink / box.right).coerceAtMost(1f)
+        val h = (height * shrink / box.bottom).coerceAtMost(1f)
+        val left = (crop.centerX() - w / 2).coerceIn(0f, 1 - w)
+        val top = (crop.centerY() - h / 2).coerceIn(0f, 1 - h)
+        return RectF(left, top, left + w, top + h)
     }
 
     fun mirror(): EditorDocument = copy(
@@ -133,10 +206,10 @@ data class EditorDocument(
         return copy(layers = layers.toMutableList().apply { add(to, removeAt(from)) })
     }
 
-    /** Where a new picture goes: upright in the middle of what is visible now. */
-    fun placeInMiddle(picture: LayerContent.Picture): Matrix {
+    /** Where a new layer of this size goes: upright in the middle of what is visible now. */
+    fun placeInMiddle(width: Float, height: Float): Matrix {
         val region = region()
-        val scale = minOf(region.width() / picture.width, region.height() / picture.height) * 0.5f
+        val scale = minOf(region.width() / width, region.height() / height) * 0.5f
         return Matrix().apply {
             postScale(scale, scale)
             postTranslate(region.centerX(), region.centerY())
@@ -164,6 +237,11 @@ data class EditorDocument(
                 val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
                 paint.alpha = alpha
                 canvas.drawBitmap(it, null, layer.bounds()!!, paint)
+            }
+            is LayerContent.Label -> {
+                // As one piece: otherwise the plate would show through the letters.
+                if (alpha < 255) canvas.saveLayerAlpha(null, alpha)
+                content.draw(canvas)
             }
             is LayerContent.Drawing -> {
                 // Apart from the photo: otherwise the eraser would wipe it, and crossing strokes would add up.

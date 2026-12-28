@@ -33,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Visibility
@@ -42,12 +43,14 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -56,6 +59,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -65,13 +70,18 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.winegrower.rallery.core.MediaItem
 import com.winegrower.rallery.core.thumbRequest
 import com.winegrower.rallery.editor.Adjustments
+import com.winegrower.rallery.editor.CropRatio
 import com.winegrower.rallery.editor.EditorSession
 import com.winegrower.rallery.editor.Layer
+import com.winegrower.rallery.editor.LayerContent
+import com.winegrower.rallery.editor.Zoom
 import com.winegrower.rallery.ui.AppViewModel
 import com.winegrower.rallery.ui.CropBox
 import com.winegrower.rallery.ui.EditorCanvas
@@ -188,11 +198,7 @@ private fun EditorPane(session: EditorSession, modifier: Modifier) = when (sessi
 
 @Composable
 private fun EditorControls(session: EditorSession, enabled: Boolean, onPick: () -> Unit) = when (session.tab) {
-    "crop" -> TextButton(
-        enabled = enabled && session.document.crop != WHOLE,
-        onClick = { session.edit { it.copy(crop = WHOLE) } },
-        modifier = Modifier.padding(horizontal = 12.dp),
-    ) { Text("Вернуть всё фото") }
+    "crop" -> CropControls(session, enabled)
     "draw" -> BrushControls(session, enabled)
     "layers" -> LayerControls(session, enabled, onPick)
     else -> AdjustControls(session, enabled)
@@ -223,8 +229,12 @@ private fun CropPane(session: EditorSession, modifier: Modifier) {
     CropBox(
         Size(box.width(), box.height()),
         Rect(crop.left, crop.top, crop.right, crop.bottom),
+        session.document.ratio?.value,
         modifier.padding(12.dp),
-        draw = { drawDocument(session, box, it) },
+        draw = { frame ->
+            val view = session.document.view(box, frame.width / box.width()).apply { postTranslate(frame.left, frame.top) }
+            drawDocument(session, view, frame)
+        },
         onEnd = session::seal,
     ) { area ->
         if (!session.saving) session.edit("crop") { it.copy(crop = RectF(area.left, area.top, area.right, area.bottom)) }
@@ -253,6 +263,44 @@ private fun Setting(
     }
 }
 
+private val RATIOS = listOf(1 to 1, 4 to 3, 3 to 2, 16 to 9)
+
+@Composable
+private fun CropControls(session: EditorSession, enabled: Boolean) {
+    val document = session.document
+    val box = document.box()
+    val chosen = document.ratio
+
+    @Composable
+    fun Shape(title: String, selected: Boolean, onClick: () -> Unit) {
+        TextButton(enabled = enabled, onClick = onClick) { Text(title, color = if (selected) Palette.rust else Palette.sand) }
+    }
+    Column(Modifier.padding(horizontal = 12.dp)) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+            Shape("Свободно", chosen == null) { session.edit { it.withRatio(null) } }
+            Shape("Как у фото", chosen?.name == "photo") {
+                session.edit { it.withRatio(CropRatio("photo", box.right / box.bottom)) }
+            }
+            for ((long, short) in RATIOS) {
+                val name = "$long:$short"
+                val selected = chosen?.name == name
+                val wide = if (selected) chosen!!.value >= 1 else box.right >= box.bottom
+                val title = if (wide) name else "$short:$long"
+                // A second tap turns the frame on its side.
+                Shape(if (selected && long != short) "$title ⇄" else title, selected) {
+                    val lying = if (selected) !wide else wide
+                    val value = if (lying) long / short.toFloat() else short / long.toFloat()
+                    session.edit { it.withRatio(CropRatio(name, value)) }
+                }
+            }
+        }
+        TextButton(
+            enabled = enabled && document.crop != WHOLE,
+            onClick = { session.edit { it.copy(crop = WHOLE, ratio = null) } },
+        ) { Text("Вернуть всё фото") }
+    }
+}
+
 @Composable
 private fun AdjustControls(session: EditorSession, enabled: Boolean) {
     val value = session.document.adjustments
@@ -264,7 +312,7 @@ private fun AdjustControls(session: EditorSession, enabled: Boolean) {
         }
     }
     Column(Modifier.padding(horizontal = 12.dp)) {
-        Adjust("Поворот", value.rotate, -180f..180f) { copy(rotate = it) }
+        Setting("Поворот", value.rotate, -180f..180f, enabled, session::seal) { new -> session.edit("rotate") { it.rotate(new) } }
         Adjust("Яркость", value.brightness, -0.5f..0.5f) { copy(brightness = it) }
         Adjust("Контраст", value.contrast, 0.5f..1.8f) { copy(contrast = it) }
         Adjust("Насыщенность", value.saturation, 0f..2f) { copy(saturation = it) }
@@ -276,31 +324,39 @@ private fun AdjustControls(session: EditorSession, enabled: Boolean) {
 }
 
 @Composable
+private fun ColorRow(chosen: Int?, enabled: Boolean, onPick: (Int) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        for ((name, color) in BRUSH_COLORS) {
+            val selected = chosen == color.toArgb()
+            Box(
+                Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(color)
+                    .border(if (selected) 4.dp else 1.dp, if (selected) Palette.rust else Color.Gray, CircleShape)
+                    .clickable(enabled) { onPick(color.toArgb()) }
+                    .semantics { contentDescription = name },
+            )
+        }
+    }
+}
+
+@Composable
 private fun BrushControls(session: EditorSession, enabled: Boolean) {
     val brush = session.brush
     Column(Modifier.padding(horizontal = 12.dp)) {
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            for ((name, color) in BRUSH_COLORS) {
-                val chosen = !brush.erase && brush.color == color.toArgb()
-                Box(
-                    Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(color)
-                        .border(if (chosen) 4.dp else 1.dp, if (chosen) Palette.rust else Color.Gray, CircleShape)
-                        .clickable(enabled) { session.brush = brush.copy(color = color.toArgb(), erase = false) }
-                        .semantics { contentDescription = name },
-                )
-            }
-        }
+        ColorRow(brush.color.takeIf { !brush.erase }, enabled) { session.brush = brush.copy(color = it, erase = false) }
         Setting("Толщина", brush.widthDp, 1f..60f, enabled) { session.brush = brush.copy(widthDp = it) }
         Row {
             TextButton(enabled = enabled, onClick = { session.brush = brush.copy(erase = !brush.erase) }) {
                 Text("Ластик", color = if (brush.erase) Palette.rust else Palette.sand)
+            }
+            if (session.zoom.scale > 1f) {
+                TextButton(enabled = enabled, onClick = { session.zoom = Zoom() }) { Text("Показать целиком") }
             }
             val target = session.document.layer(session.selected)
             if (target != null) Text(target.name, Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
@@ -312,15 +368,24 @@ private fun BrushControls(session: EditorSession, enabled: Boolean) {
 private fun LayerControls(session: EditorSession, enabled: Boolean, onPick: () -> Unit) {
     val layers = session.document.layers
     val selected = session.document.layer(session.selected)
+    // The layer whose text is being changed, or NEW_LABEL.
+    var labelled by rememberSaveable { mutableStateOf<Long?>(null) }
+    labelled?.let { id ->
+        LabelDialog(session.document.layer(id)?.content as? LayerContent.Label, onClose = { labelled = null }) { label ->
+            session.putLabel(id.takeIf { it != NEW_LABEL }, label)
+            labelled = null
+        }
+    }
     Column(Modifier.padding(horizontal = 12.dp)) {
         Row {
             TextButton(enabled = enabled, onClick = onPick) { Text("+ Картинка") }
             TextButton(enabled = enabled, onClick = session::addDrawing) { Text("+ Рисунок") }
+            TextButton(enabled = enabled, onClick = { labelled = NEW_LABEL }) { Text("+ Текст") }
         }
         // The top row is the layer closest to the viewer.
         LazyColumn(Modifier.heightIn(max = 208.dp)) {
             items(layers.asReversed(), key = { it.id }) { layer ->
-                LayerRow(session, layer, layer.id == session.selected, enabled)
+                LayerRow(session, layer, layer.id == session.selected, enabled) { labelled = layer.id }
             }
             item {
                 Text("Фото", Modifier.fillMaxWidth().clickable(enabled) { session.selected = null }.padding(12.dp), color = Palette.sand)
@@ -334,14 +399,48 @@ private fun LayerControls(session: EditorSession, enabled: Boolean, onPick: () -
     }
 }
 
+private const val NEW_LABEL = -1L
+
 @Composable
-private fun LayerRow(session: EditorSession, layer: Layer, chosen: Boolean, enabled: Boolean) {
+private fun LabelDialog(old: LayerContent.Label?, onClose: () -> Unit, onDone: (LayerContent.Label) -> Unit) {
+    var text by rememberSaveable(stateSaver = TextFieldValue.Saver) {
+        val start = old?.text.orEmpty()
+        mutableStateOf(TextFieldValue(start, TextRange(start.length)))
+    }
+    var color by rememberSaveable { mutableIntStateOf(old?.color ?: Color.White.toArgb()) }
+    var bold by rememberSaveable { mutableStateOf(old?.bold ?: true) }
+    var plate by rememberSaveable { mutableStateOf(old?.plate ?: false) }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    AlertDialog(
+        onDismissRequest = onClose,
+        confirmButton = {
+            TextButton(enabled = text.text.isNotBlank(), onClick = { onDone(LayerContent.Label(text.text.trim(), color, bold, plate)) }) { Text("Готово") }
+        },
+        dismissButton = { TextButton(onClick = onClose) { Text("Отмена") } },
+        title = { Text("Текст") },
+        text = {
+            Column {
+                OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth().focusRequester(focus), maxLines = 4)
+                ColorRow(color, enabled = true) { color = it }
+                Row {
+                    TextButton(onClick = { bold = !bold }) { Text("Жирный", color = if (bold) Palette.rust else Palette.sand) }
+                    TextButton(onClick = { plate = !plate }) { Text("Подложка", color = if (plate) Palette.rust else Palette.sand) }
+                }
+            }
+        },
+    )
+}
+
+@Composable
+private fun LayerRow(session: EditorSession, layer: Layer, chosen: Boolean, enabled: Boolean, onEditText: () -> Unit) {
     val layers = session.document.layers
     Row(
         Modifier.fillMaxWidth().background(if (chosen) Palette.card else Color.Transparent).clickable(enabled) { session.selected = layer.id },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(layer.name, Modifier.weight(1f).padding(start = 12.dp), color = if (chosen) Palette.rust else Color.Unspecified, maxLines = 1)
+        if (layer.content is LayerContent.Label) Tool(Icons.Filled.Edit, "Изменить текст", enabled, onEditText)
         Tool(if (layer.visible) Icons.Filled.Visibility else Icons.Filled.VisibilityOff, if (layer.visible) "Скрыть слой" else "Показать слой", enabled) {
             session.edit { doc -> doc.withLayer(layer.id) { it.copy(visible = !it.visible) } }
         }
