@@ -102,6 +102,7 @@ dependencies {
     implementation("androidx.media3:media3-common:1.5.0")
     implementation("androidx.media3:media3-session:1.5.0")
     implementation("io.coil-kt:coil-compose:2.7.0")
+    implementation("io.coil-kt:coil-gif:2.7.0")
     implementation("io.coil-kt:coil-video:2.7.0")
     implementation("com.burhanrashid52:photoeditor:3.0.2")
     implementation("androidx.appcompat:appcompat:1.7.0")

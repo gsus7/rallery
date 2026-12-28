@@ -87,6 +87,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var people by mutableStateOf<List<PersonItem>>(emptyList())
         private set
+    var hiddenPeople by mutableStateOf<List<PersonItem>>(emptyList())
+        private set
     var audioFolders by mutableStateOf<List<FolderItem>>(emptyList())
         private set
     var trash by mutableStateOf<List<MediaItem>>(emptyList())
@@ -240,7 +242,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         documents = repo.list("document", query).items
         audio = repo.list("audio", query).items
         stories = runCatching { repo.stories() }.getOrDefault(emptyList())
-        people = runCatching { repo.people() }.getOrDefault(emptyList())
+        showPeople(runCatching { repo.people() }.getOrDefault(emptyList()))
         audioFolders = runCatching { repo.audioFolders() }.getOrDefault(emptyList())
         trash = runCatching { repo.trashList() }.getOrDefault(emptyList())
         hidden = runCatching { repo.hiddenItems() }.getOrDefault(emptyList())
@@ -253,8 +255,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         stories = repo.stories()
     }
 
+    private fun showPeople(all: List<PersonItem>) {
+        people = all.filter { !it.hidden }
+        hiddenPeople = all.filter { it.hidden }
+    }
+
     private suspend fun refreshPeople() {
-        people = repo.people()
+        showPeople(repo.people())
         dataVersion++
     }
 
@@ -319,11 +326,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val n = runCatching { indexer.indexBatch(8) }.getOrDefault(0)
                 if (n == 0) {
                     faceStatus = "Лица проиндексированы"
-                    people = runCatching { repo.people() }.getOrDefault(emptyList())
+                    showPeople(runCatching { repo.people() }.getOrDefault(emptyList()))
                     break
                 }
                 faceStatus = "Индексация лиц…"
-                people = runCatching { repo.people() }.getOrDefault(emptyList())
+                showPeople(runCatching { repo.people() }.getOrDefault(emptyList()))
                 delay(50)
             }
         }

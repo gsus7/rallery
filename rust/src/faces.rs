@@ -208,7 +208,6 @@ impl FaceDb {
         let mut people: Vec<(&Person, Vec<&str>)> = self
             .people
             .iter()
-            .filter(|p| !p.hidden)
             .map(|p| {
                 let mut seen = HashSet::new();
                 let ids = p.face_keys.iter().filter_map(|k| media.get(k.as_str()).copied());

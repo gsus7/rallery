@@ -1,5 +1,6 @@
 package com.winegrower.rallery.ui
 
+import android.graphics.drawable.Animatable
 import androidx.compose.animation.core.animate
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -55,6 +56,7 @@ fun ZoomableImage(item: MediaItem, active: Boolean, onTap: () -> Unit) {
     var offset by remember { mutableStateOf(Offset.Zero) }
     var box by remember { mutableStateOf(Size.Zero) }
     var image by remember { mutableStateOf(Size.Unspecified) }
+    var animated by remember { mutableStateOf(false) }
 
     fun limit(atScale: Float): Offset {
         val fitted = if (image.isSpecified && image.width > 0f && image.height > 0f) {
@@ -143,10 +145,14 @@ fun ZoomableImage(item: MediaItem, active: Boolean, onTap: () -> Unit) {
             item.name,
             Modifier.fillMaxSize(),
             contentScale = ContentScale.Fit,
-            onSuccess = { image = it.painter.intrinsicSize },
+            onSuccess = {
+                image = it.painter.intrinsicSize
+                animated = it.result.drawable is Animatable
+            },
         )
         // The base image is decoded at screen size; a sharper one is laid over it once zoomed in.
-        if (active && scale > DETAIL_FROM_SCALE) {
+        // Not over an animation: the two would run out of step.
+        if (active && !animated && scale > DETAIL_FROM_SCALE) {
             AsyncImage(
                 remember(item) { detailRequest(context, item) },
                 null,

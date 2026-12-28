@@ -220,6 +220,18 @@ impl Store {
         Ok(())
     }
 
+    /// When trash auto-cleaning first became available here: files trashed earlier are counted from then.
+    pub fn trash_epoch(&self, now: i64) -> Result<i64, String> {
+        self.conn
+            .execute("INSERT OR IGNORE INTO meta(key, value) VALUES('trash_epoch', ?1)", [now.to_string()])
+            .map_err(text)?;
+        let raw: String = self
+            .conn
+            .query_row("SELECT value FROM meta WHERE key='trash_epoch'", [], |r| r.get(0))
+            .map_err(text)?;
+        Ok(raw.parse().unwrap_or(now))
+    }
+
     fn put_faces<'a>(&self, faces: &[FaceSample], indexed: impl Iterator<Item = &'a String>) -> Result<(), String> {
         let mut stmt = self
             .conn

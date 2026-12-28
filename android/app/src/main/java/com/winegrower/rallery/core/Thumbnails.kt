@@ -7,6 +7,8 @@ import android.os.Build
 import android.util.Size
 import coil.ImageLoader
 import coil.decode.DataSource
+import coil.decode.GifDecoder
+import coil.decode.ImageDecoderDecoder
 import coil.decode.ImageSource
 import coil.fetch.DrawableResult
 import coil.fetch.FetchResult
@@ -69,6 +71,8 @@ fun fullRequest(context: Context, item: MediaItem): ImageRequest = ImageRequest.
     .data(item.source())
     .placeholderMemoryCacheKey(item.thumbKey())
     .crossfade(false)
+    // Only here: thumbnails in the grid stay still.
+    .decoderFactory(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) ImageDecoderDecoder.Factory() else GifDecoder.Factory())
     .build()
 
 /** Sharper version for zooming. The size is a power-of-two fraction, so decoding never needs the whole original. */

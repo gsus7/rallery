@@ -26,6 +26,8 @@ data class MediaItem(
     val trashed: Boolean,
     val trashPath: String,
     val originalPath: String,
+    /** For files in the trash: days until they are deleted for good. */
+    val daysLeft: Int = 0,
 )
 
 data class FolderItem(
@@ -86,6 +88,7 @@ fun JSONObject.toMediaItem(): MediaItem = MediaItem(
     trashed = optBoolean("trashed"),
     trashPath = optStringOrEmpty("trashPath"),
     originalPath = optStringOrEmpty("originalPath"),
+    daysLeft = optInt("daysLeft"),
 )
 
 fun parseObject(raw: String): JSONObject {

@@ -19,7 +19,12 @@ struct State {
     catalog: Catalog,
     prefs: MusicPrefs,
     faces: FaceDb,
+    trash_epoch: i64,
 }
+
+/// Files stay in the trash this long.
+const TRASH_DAYS: i64 = 30;
+const DAY_MS: i64 = 86_400_000;
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
@@ -62,6 +67,42 @@ impl State {
         self.store.save_items(ids.iter().filter_map(|id| self.catalog.get(id)), &[])
     }
 
+    /// Deletes the files and forgets the entries; returns how many files could not be deleted.
+    fn delete_files(&mut self, ids: Vec<String>) -> Result<usize, String> {
+        let mut removed = HashSet::new();
+        let mut failed = 0;
+        for id in ids {
+            let Some(item) = self.catalog.get(&id) else { continue };
+            let path = if item.trashed && !item.trash_path.is_empty() { &item.trash_path } else { &item.path };
+            match fs::remove_file(path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => failed += 1,
+                _ => {
+                    removed.insert(id);
+                }
+            }
+        }
+        self.catalog.items.retain(|i| !removed.contains(&i.id));
+        self.catalog.rebuild_index();
+        self.store.save_items(std::iter::empty(), &removed.into_iter().collect::<Vec<_>>())?;
+        Ok(failed)
+    }
+
+    /// Deletes what has been in the trash for longer than [`TRASH_DAYS`]; returns how many entries went.
+    fn clean_trash(&mut self, now: i64) -> Result<usize, String> {
+        let old: Vec<String> = self
+            .catalog
+            .items
+            .iter()
+            .filter(|i| i.trashed && !i.trash_path.is_empty() && expires_at(i, self.trash_epoch) <= now)
+            .map(|i| i.id.clone())
+            .collect();
+        if old.is_empty() {
+            return Ok(0);
+        }
+        let count = old.len();
+        Ok(count - self.delete_files(old)?)
+    }
+
     /// Applies an edit to people and stores only those that changed.
     fn edit_people<T>(&mut self, edit: impl FnOnce(&mut FaceDb) -> Result<T, String>) -> Result<T, String> {
         let before = self.faces.people.clone();
@@ -71,17 +112,24 @@ impl State {
     }
 }
 
+/// Moving to the trash sets `mtime`, so it holds the time of deletion.
+fn expires_at(item: &MediaItem, trash_epoch: i64) -> i64 {
+    item.mtime.max(trash_epoch) + TRASH_DAYS * DAY_MS
+}
+
 pub fn setup(data_dir: &str) -> ApiResult {
     let mut guard = lock();
     // Close the previous connection first: setup may run again in the same process.
     *guard = None;
     let loaded = store::open(Path::new(data_dir))?;
     let count = loaded.catalog.items.len();
+    let trash_epoch = loaded.store.trash_epoch(now_ms())?;
     *guard = Some(State {
         store: loaded.store,
         catalog: loaded.catalog,
         prefs: loaded.prefs,
         faces: loaded.faces,
+        trash_epoch,
     });
     Ok(json!({ "ok": true, "cached": count, "warning": loaded.warning }))
 }
@@ -97,12 +145,14 @@ pub fn ingest_catalog(payload: &str) -> ApiResult {
         state.prefs.follow(&diff.renamed);
     }
     state.store.save_scan(&diff, relink.then_some((&state.faces, &state.prefs)))?;
+    // A file that cannot be deleted stays in the trash and is tried again next time.
+    let cleaned = state.clean_trash(now_ms())?;
     // A missing backup must not break the scan itself.
     let _ = state.store.backup_if_stale();
     Ok(json!({
         "ok": true,
         "count": state.catalog.items.len(),
-        "changed": diff.changed.len() + diff.removed.len(),
+        "changed": diff.changed.len() + diff.removed.len() + cleaned,
     }))
 }
 
@@ -239,21 +289,7 @@ pub fn delete_forever(ids_json: &str) -> ApiResult {
     let ids = parse_ids(ids_json)?;
     let mut guard = state_mut()?;
     let state = guard.as_mut().unwrap();
-    let mut removed = HashSet::new();
-    let mut failed = 0;
-    for id in ids {
-        let Some(item) = state.catalog.get(&id) else { continue };
-        let path = if item.trashed && !item.trash_path.is_empty() { &item.trash_path } else { &item.path };
-        match fs::remove_file(path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => failed += 1,
-            _ => {
-                removed.insert(id);
-            }
-        }
-    }
-    state.catalog.items.retain(|i| !removed.contains(&i.id));
-    state.catalog.rebuild_index();
-    state.store.save_items(std::iter::empty(), &removed.into_iter().collect::<Vec<_>>())?;
+    let failed = state.delete_files(ids)?;
     if failed > 0 {
         return Err(format!("Не удалось удалить файлов: {failed}"));
     }
@@ -276,7 +312,17 @@ pub fn empty_trash() -> ApiResult {
 
 pub fn trash_list() -> ApiResult {
     let guard = state_mut()?;
-    Ok(guard.as_ref().unwrap().catalog.trash_list())
+    let state = guard.as_ref().unwrap();
+    let now = now_ms();
+    let mut list = state.catalog.trash_list();
+    for entry in list["items"].as_array_mut().into_iter().flatten() {
+        let item = entry["id"].as_str().and_then(|id| state.catalog.get(id));
+        if let Some(item) = item {
+            let left = expires_at(item, state.trash_epoch) - now;
+            entry["daysLeft"] = json!((left + DAY_MS - 1).div_euclid(DAY_MS).clamp(0, TRASH_DAYS));
+        }
+    }
+    Ok(list)
 }
 
 pub fn copy_item(id: &str, dest_dir: &str) -> ApiResult {
@@ -651,6 +697,49 @@ mod tests {
         fs::remove_file(dir.join("rallery.db.bak")).unwrap();
         fs::write(dir.join("rallery.db"), vec![7u8; 8192]).unwrap();
         assert!(start(&dir)["warning"].is_string());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn trash_is_cleaned_after_thirty_days() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp();
+        start(&dir);
+        ingest_catalog(&scan(&dir, 3)).unwrap();
+        for name in ["0.jpg", "1.jpg", "2.jpg"] {
+            fs::write(dir.join(name), b"x").unwrap();
+        }
+        let bin = dir.join("trash");
+        trash(r#"["image:0","image:1"]"#, bin.to_str().unwrap()).unwrap();
+        assert_eq!(trash_list().unwrap()["items"][0]["daysLeft"], 30);
+
+        let age = |id: &str, days: i64| {
+            let mut guard = lock();
+            guard.as_mut().unwrap().catalog.get_mut(id).unwrap().mtime = now_ms() - days * DAY_MS;
+        };
+        age("image:0", 31);
+        age("image:1", 29);
+        // The clean-up has only just appeared on this phone: old files get their full thirty days.
+        assert_eq!(ingest_catalog(&scan(&dir, 3)).unwrap()["changed"], 0);
+        assert_eq!(trash_list().unwrap()["count"], 2);
+
+        lock().as_mut().unwrap().trash_epoch = 0;
+        assert_eq!(ingest_catalog(&scan(&dir, 3)).unwrap()["changed"], 1);
+        let left = trash_list().unwrap();
+        assert_eq!((&left["count"], &left["items"][0]["daysLeft"]), (&json!(1), &json!(1)));
+        assert!(!bin.join("image_0.jpg").exists() && bin.join("image_1.jpg").exists() && dir.join("2.jpg").exists());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn trash_epoch_is_kept_between_starts() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp();
+        start(&dir);
+        let first = lock().as_ref().unwrap().trash_epoch;
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        start(&dir);
+        assert_eq!(lock().as_ref().unwrap().trash_epoch, first);
         let _ = fs::remove_dir_all(dir);
     }
 

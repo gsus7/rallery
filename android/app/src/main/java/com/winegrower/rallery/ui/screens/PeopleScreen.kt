@@ -24,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,17 +41,23 @@ import java.io.File
 @Composable
 fun PeopleScreen(vm: AppViewModel) {
     var selected by remember { mutableStateOf(setOf<String>()) }
+    var showHidden by rememberSaveable { mutableStateOf(false) }
+    // The last hidden person was brought back: there is nothing left to show here.
+    val hiddenMode = showHidden && vm.hiddenPeople.isNotEmpty()
+    BackHandler(enabled = hiddenMode) { showHidden = false; selected = emptySet() }
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { vm.back() }) { Text("Назад") }
-            Text("Люди", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+            TextButton(onClick = { if (hiddenMode) { showHidden = false; selected = emptySet() } else vm.back() }) { Text("Назад") }
+            Text(if (hiddenMode) "Скрытые люди" else "Люди", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
             if (selected.size >= 2) {
                 TextButton(onClick = { vm.mergePeople(selected); selected = emptySet() }) { Text("Слить") }
+            } else if (!hiddenMode && vm.hiddenPeople.isNotEmpty()) {
+                TextButton(onClick = { showHidden = true; selected = emptySet() }) { Text("Скрытые (${vm.hiddenPeople.size})") }
             }
         }
         Text(vm.faceStatus, Modifier.padding(horizontal = 16.dp), color = Palette.sand)
         LazyVerticalGrid(GridCells.Adaptive(110.dp), Modifier.fillMaxSize().padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(vm.people, key = { it.id }) { person ->
+            items(if (hiddenMode) vm.hiddenPeople else vm.people, key = { it.id }) { person ->
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.clickable {
@@ -67,7 +74,11 @@ fun PeopleScreen(vm: AppViewModel) {
                     )
                     Text(person.name)
                     Text("${person.count}", style = MaterialTheme.typography.bodySmall)
-                    TextButton(onClick = { selected = selected + person.id }) { Text("Выбрать") }
+                    if (hiddenMode) {
+                        TextButton(onClick = { vm.hidePerson(person.id, false) }) { Text("Вернуть") }
+                    } else {
+                        TextButton(onClick = { selected = selected + person.id }) { Text("Выбрать") }
+                    }
                 }
             }
         }
@@ -77,7 +88,7 @@ fun PeopleScreen(vm: AppViewModel) {
 @Composable
 fun PersonScreen(vm: AppViewModel, opened: PersonItem) {
     // The entry holds a snapshot; take the current name after a rename.
-    val person = vm.people.find { it.id == opened.id } ?: opened
+    val person = (vm.people + vm.hiddenPeople).find { it.id == opened.id } ?: opened
     var selected by remember { mutableStateOf<Set<String>?>(null) }
     BackHandler(enabled = selected != null) { selected = null }
     var items by remember { mutableStateOf(emptyList<com.winegrower.rallery.core.MediaItem>()) }
@@ -104,7 +115,7 @@ fun PersonScreen(vm: AppViewModel, opened: PersonItem) {
             Text(person.name, Modifier.weight(1f).padding(top = 12.dp), maxLines = 1)
             TextButton(onClick = { rename = true }) { Text("Имя") }
             TextButton(enabled = items.size > 1, onClick = { selected = emptySet() }) { Text("Отделить") }
-            TextButton(onClick = { vm.hidePerson(person.id, true); vm.back() }) { Text("Скрыть") }
+            TextButton(onClick = { vm.hidePerson(person.id, !person.hidden); vm.back() }) { Text(if (person.hidden) "Вернуть" else "Скрыть") }
         }
         GridScreen(
             vm,
