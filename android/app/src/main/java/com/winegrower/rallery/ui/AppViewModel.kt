@@ -24,6 +24,8 @@ import com.winegrower.rallery.core.PersonItem
 import com.winegrower.rallery.core.StoryItem
 import com.winegrower.rallery.core.hasAllFilesAccess
 import com.winegrower.rallery.core.optStringOrEmpty
+import com.winegrower.rallery.editor.EditorSession
+import com.winegrower.rallery.editor.MediaEditor
 import com.winegrower.rallery.faces.FaceIndexer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -35,6 +37,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.io.File
 
 /** One opened overlay; [id] keys its saved UI state such as scroll position. */
 data class StackEntry(val id: Long, val screen: Screen)
@@ -108,6 +111,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var watchJob: Job? = null
     private val scanMutex = Mutex()
     private var foreground = false
+    private var editor: EditorSession? = null
     private var libraryDirty = false
     private val libraryObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
         override fun onChange(selfChange: Boolean) = onLibraryChanged()
@@ -152,8 +156,31 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun back(): Boolean {
         if (stack.isEmpty()) return false
+        if (overlay is Screen.Editor) editor = null
         stack = stack.dropLast(1)
         return true
+    }
+
+    fun editorFor(item: MediaItem): EditorSession =
+        editor?.takeIf { it.item.path == item.path } ?: EditorSession(item).also { editor = it }
+
+    fun saveEdit(session: EditorSession) {
+        if (session.saving) return
+        session.saving = true
+        viewModelScope.launch {
+            try {
+                val saved = MediaEditor.saveDocument(File(session.item.path), session.item.taken, session.document)
+                repo.notifyMedia(listOf(saved.absolutePath))
+                notify("Сохранено: ${saved.name}")
+                if (editor === session) back()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                notify(e.message ?: "Не удалось сохранить")
+            } finally {
+                session.saving = false
+            }
+        }
     }
 
     fun notify(message: String) {

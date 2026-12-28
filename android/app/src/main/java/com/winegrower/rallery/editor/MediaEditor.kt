@@ -5,9 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.ColorMatrix
-import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
-import android.graphics.Paint
 import android.graphics.RectF
 import android.net.Uri
 import androidx.exifinterface.media.ExifInterface
@@ -36,6 +34,8 @@ data class Adjustments(
     val contrast: Float = 1f,
     val saturation: Float = 1f,
 ) {
+    val recolors get() = brightness != 0f || contrast != 1f || saturation != 1f
+
     fun colorMatrix(): FloatArray {
         val t = brightness * 255f
         val c = contrast
@@ -65,6 +65,8 @@ fun rotatedSize(width: Float, height: Float, degrees: Float): Pair<Float, Float>
 
 object MediaEditor {
     private const val PREVIEW_PX = 2048
+    private const val MAX_PICTURE_PX = 4096
+    private const val BAND_PX = 512
 
     /** A copy small enough to draw on every slider move. */
     suspend fun preview(path: String): Bitmap? = load(path, PREVIEW_PX)
@@ -80,17 +82,17 @@ object MediaEditor {
         }.getOrNull()
     }
 
-    suspend fun saveAdjusted(original: File, taken: Long, adjustments: Adjustments): File =
-        saveFull(original, taken) { render(it, adjustments) }
-
-    /** Cuts [area], given in fractions of the width and height, out of the original. */
-    suspend fun saveCropped(original: File, taken: Long, area: RectF): File = saveFull(original, taken) { src ->
-        val left = (area.left * src.width).roundToInt().coerceIn(0, src.width - 1)
-        val top = (area.top * src.height).roundToInt().coerceIn(0, src.height - 1)
-        val right = (area.right * src.width).roundToInt().coerceIn(left + 1, src.width)
-        val bottom = (area.bottom * src.height).roundToInt().coerceIn(top + 1, src.height)
-        Bitmap.createBitmap(src, left, top, right - left, bottom - top)
+    /** Width and height of the photo turned the right way up. */
+    suspend fun size(path: String): Pair<Int, Int>? = withContext(Dispatchers.IO) {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
+        val turned = RectF(0f, 0f, bounds.outWidth.toFloat(), bounds.outHeight.toFloat()).also { orientation(path).mapRect(it) }
+        turned.width().roundToInt() to turned.height().roundToInt()
     }
+
+    suspend fun saveDocument(original: File, taken: Long, document: EditorDocument): File =
+        saveFull(original, taken) { render(it, document) }
 
     /** Works on the original at full size; a very large one is halved if memory runs out. */
     private suspend fun saveFull(original: File, taken: Long, edit: (Bitmap) -> Bitmap): File = withContext(Dispatchers.IO) {
@@ -115,9 +117,6 @@ object MediaEditor {
             }
         }
     }
-
-    suspend fun saveCopy(original: File, taken: Long, bitmap: Bitmap): File =
-        withContext(Dispatchers.IO) { write(original, taken, bitmap) }
 
     private fun decode(path: String, sample: Int): Bitmap? {
         val bitmap = BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
@@ -146,31 +145,61 @@ object MediaEditor {
         }
     }
 
-    private fun render(src: Bitmap, adjustments: Adjustments): Bitmap {
-        val (width, height) = rotatedSize(src.width.toFloat(), src.height.toFloat(), adjustments.rotate)
-        val out = Bitmap.createBitmap(width.roundToInt().coerceAtLeast(1), height.roundToInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
-        val matrix = Matrix().apply {
-            postTranslate(-src.width / 2f, -src.height / 2f)
-            postRotate(adjustments.rotate)
-            if (adjustments.flip) postScale(-1f, 1f)
-            postTranslate(out.width / 2f, out.height / 2f)
+    private fun render(photo: Bitmap, document: EditorDocument): Bitmap {
+        val region = document.region()
+        // Below one only when the photo had to be halved to fit into memory.
+        val scale = photo.width / document.width.toFloat()
+        val width = (region.width() * scale).roundToInt().coerceAtLeast(1)
+        val height = (region.height() * scale).roundToInt().coerceAtLeast(1)
+        var out: Bitmap? = null
+        val pictures = HashMap<Long, Bitmap>()
+        try {
+            for (layer in document.layers) {
+                val picture = layer.content as? LayerContent.Picture ?: continue
+                if (layer.visible) pictures[layer.id] = decodePicture(picture.path, document.sizeInPhoto(layer, picture) * scale)
+            }
+            val result = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { out = it }
+            val canvas = Canvas(result)
+            val view = document.view(region, scale)
+            // In bands: a layer that needs its own buffer then takes a strip of memory, not a second photo.
+            for (top in 0 until height step BAND_PX) {
+                val saved = canvas.save()
+                canvas.clipRect(0, top, width, minOf(top + BAND_PX, height))
+                canvas.concat(view)
+                document.draw(canvas, photo) { layer -> pictures[layer.id] }
+                canvas.restoreToCount(saved)
+            }
+            return result
+        } catch (e: Throwable) {
+            out?.recycle()
+            throw e
+        } finally {
+            pictures.values.forEach { it.recycle() }
         }
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-        paint.colorFilter = ColorMatrixColorFilter(adjustments.colorMatrix())
-        Canvas(out).drawBitmap(src, matrix, paint)
-        return out
+    }
+
+    /** Reads an image so that it is still sharp when its longest side takes [side] pixels. */
+    private fun decodePicture(path: String, side: Float): Bitmap {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        val longest = max(bounds.outWidth, bounds.outHeight)
+        var sample = 1
+        while (longest / (sample * 2) >= side || longest / sample > MAX_PICTURE_PX) sample *= 2
+        return checkNotNull(decode(path, sample)) { "Не удалось прочитать картинку на слое" }
     }
 
     private fun write(original: File, taken: Long, bitmap: Bitmap): File {
         val dest = unique(original.parentFile ?: original, original.nameWithoutExtension + "_edit.jpg")
+        // Hidden until it is complete, so the gallery never shows half a photo.
+        val draft = File(dest.parentFile, ".${dest.name}.tmp")
         try {
-            val written = dest.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+            val written = draft.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 92, it) }
             check(written) { "Не удалось сохранить фото" }
-            CaptureInfo.copyPhoto(original, dest, taken)
+            CaptureInfo.copyPhoto(original, draft, taken)
+            check(draft.renameTo(dest)) { "Не удалось сохранить фото" }
             return dest
         } catch (e: Throwable) {
-            // Do not leave a broken file in the gallery.
-            dest.delete()
+            draft.delete()
             throw e
         }
     }

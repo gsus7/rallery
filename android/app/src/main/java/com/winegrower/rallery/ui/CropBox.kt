@@ -10,17 +10,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.winegrower.rallery.ui.theme.Palette
 import kotlin.math.abs
 import kotlin.math.min
-import kotlin.math.roundToInt
 
 private const val MIN_SIDE = 0.05f
 private val TOUCH = 28.dp
@@ -31,32 +28,41 @@ private data class Grip(val left: Boolean, val top: Boolean, val right: Boolean,
     val whole get() = !left && !top && !right && !bottom
 }
 
-/** Image with a crop frame. [area] is in fractions of the image, from 0 to 1. */
+/**
+ * Crop frame over a picture of the given [content] size, painted by [draw] into the rectangle it receives.
+ * [area] is in fractions of the picture, from 0 to 1.
+ */
 @Composable
-fun CropBox(image: ImageBitmap, area: Rect, modifier: Modifier, onChange: (Rect) -> Unit) {
+fun CropBox(
+    content: Size,
+    area: Rect,
+    modifier: Modifier,
+    draw: DrawScope.(Rect) -> Unit,
+    onEnd: () -> Unit,
+    onChange: (Rect) -> Unit,
+) {
     val current by rememberUpdatedState(area)
     val change by rememberUpdatedState(onChange)
+    val end by rememberUpdatedState(onEnd)
     Canvas(
-        modifier.pointerInput(image) {
+        modifier.pointerInput(content) {
             var grip: Grip? = null
             detectDragGestures(
-                onDragStart = { start -> grip = gripAt(start, frame(current, fitted(image, size.toSizeF())), TOUCH.toPx()) },
+                onDragStart = { start -> grip = gripAt(start, frame(current, fitted(content, size.toSizeF())), TOUCH.toPx()) },
+                onDragEnd = { end() },
+                onDragCancel = { end() },
                 onDrag = { event, delta ->
                     grip?.let {
                         event.consume()
-                        val box = fitted(image, size.toSizeF())
+                        val box = fitted(content, size.toSizeF())
                         change(drag(current, it, delta.x / box.width, delta.y / box.height))
                     }
                 },
             )
         },
     ) {
-        val box = fitted(image, size)
-        drawImage(
-            image,
-            dstOffset = IntOffset(box.left.roundToInt(), box.top.roundToInt()),
-            dstSize = IntSize(box.width.roundToInt(), box.height.roundToInt()),
-        )
+        val box = fitted(content, size)
+        draw(box)
         drawFrame(box, frame(area, box))
     }
 }
@@ -80,7 +86,7 @@ private fun DrawScope.drawFrame(box: Rect, frame: Rect) {
 
 private fun IntSize.toSizeF() = Size(width.toFloat(), height.toFloat())
 
-private fun fitted(image: ImageBitmap, space: Size): Rect {
+fun fitted(image: Size, space: Size): Rect {
     val scale = min(space.width / image.width, space.height / image.height)
     val size = Size(image.width * scale, image.height * scale)
     return Rect(Offset((space.width - size.width) / 2, (space.height - size.height) / 2), size)
