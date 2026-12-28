@@ -47,8 +47,7 @@ class MediaScanner(private val context: Context) {
                 val id = c.getLong(idI)
                 val path = c.str(MediaStore.Images.Media.DATA) ?: continue
                 if (!seen.add(path)) continue
-                val taken = c.lng(MediaStore.Images.Media.DATE_TAKEN).takeIf { it > 0 }
-                    ?: c.lng(MediaStore.Images.Media.DATE_MODIFIED) * 1000
+                val taken = c.lng(MediaStore.Images.Media.DATE_TAKEN)
                 out.put(
                     item(
                         id = "image:$id",
@@ -60,7 +59,8 @@ class MediaScanner(private val context: Context) {
                         kind = "image",
                         size = c.lng(MediaStore.Images.Media.SIZE),
                         mtime = c.lng(MediaStore.Images.Media.DATE_MODIFIED) * 1000,
-                        taken = taken,
+                        taken = taken, // The core falls back to mtime when it is unknown.
+                        dated = taken > 0,
                         width = c.int(MediaStore.Images.Media.WIDTH),
                         height = c.int(MediaStore.Images.Media.HEIGHT),
                         duration = 0,
@@ -97,8 +97,7 @@ class MediaScanner(private val context: Context) {
                 val id = c.getLong(idI)
                 val path = c.str(MediaStore.Video.Media.DATA) ?: continue
                 if (!seen.add(path)) continue
-                val taken = c.lng(MediaStore.Video.Media.DATE_TAKEN).takeIf { it > 0 }
-                    ?: c.lng(MediaStore.Video.Media.DATE_MODIFIED) * 1000
+                val taken = c.lng(MediaStore.Video.Media.DATE_TAKEN)
                 out.put(
                     item(
                         id = "video:$id",
@@ -110,7 +109,8 @@ class MediaScanner(private val context: Context) {
                         kind = "video",
                         size = c.lng(MediaStore.Video.Media.SIZE),
                         mtime = c.lng(MediaStore.Video.Media.DATE_MODIFIED) * 1000,
-                        taken = taken,
+                        taken = taken, // The core falls back to mtime when it is unknown.
+                        dated = taken > 0,
                         width = c.int(MediaStore.Video.Media.WIDTH),
                         height = c.int(MediaStore.Video.Media.HEIGHT),
                         duration = c.lng(MediaStore.Video.Media.DURATION),
@@ -280,6 +280,7 @@ class MediaScanner(private val context: Context) {
         lon: Double?,
         bucket: String,
         bucketPath: String,
+        dated: Boolean = false,
     ): JSONObject = JSONObject()
         .put("id", id)
         .put("mediaId", mediaId)
@@ -301,6 +302,7 @@ class MediaScanner(private val context: Context) {
         .put("favorite", false)
         .put("hidden", false)
         .put("trashed", false)
+        .put("dated", dated)
 
     private fun android.database.Cursor.str(col: String): String? {
         val i = getColumnIndex(col)

@@ -10,6 +10,8 @@ import android.net.Uri
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
+import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -22,6 +24,7 @@ import com.winegrower.rallery.core.MediaItem
 import com.winegrower.rallery.core.MediaRepository
 import com.winegrower.rallery.core.PersonItem
 import com.winegrower.rallery.core.StoryItem
+import com.winegrower.rallery.core.canReadPlace
 import com.winegrower.rallery.core.hasAllFilesAccess
 import com.winegrower.rallery.core.optStringOrEmpty
 import com.winegrower.rallery.editor.EditorSession
@@ -100,6 +103,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var favorites by mutableStateOf<List<MediaItem>>(emptyList())
         private set
+    /** The system seems to be hiding where photos were taken. */
+    var placesHidden by mutableStateOf(false)
+        private set
     var nowPlaying by mutableStateOf<MediaItem?>(null)
         private set
     var faceStatus by mutableStateOf("")
@@ -120,6 +126,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var audioService by mutableStateOf<AudioPlaybackService?>(null)
         private set
     private var faceJob: Job? = null
+    private var detailsJob: Job? = null
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             val bound = (service as AudioPlaybackService.LocalBinder).service()
@@ -236,9 +243,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         try {
             if (repo.rescan() > 0) {
                 refresh().join()
-                startFaceIndex()
+                startBackgroundWork()
             } else if (!quiet) {
-                startFaceIndex()
+                startBackgroundWork()
             }
         } catch (e: CancellationException) {
             throw e
@@ -341,6 +348,42 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             Intent(ctx, AudioPlaybackService::class.java).putExtra(AudioPlaybackService.EXTRA_TITLE, item.name),
         )
         audioService?.play(item.path, item.name)
+    }
+
+    private fun startBackgroundWork() {
+        readDetails()
+        startFaceIndex()
+    }
+
+    /** Looks inside the files for dates and places the system does not tell. Each file is read once. */
+    fun readDetails() {
+        if (detailsJob?.isActive == true) return
+        detailsJob = viewModelScope.launch {
+            var changed = 0
+            var shown = SystemClock.elapsedRealtime()
+            try {
+                while (true) {
+                    while (overlay is Screen.Viewer || overlay is Screen.Story) delay(500)
+                    val (read, different) = repo.readDetails(100)
+                    changed += different
+                    if (read == 0) break
+                    // A long first run shows its progress, but does not reload the lists all the time.
+                    if (changed > 0 && SystemClock.elapsedRealtime() - shown > 5000) {
+                        refresh().join()
+                        changed = 0
+                        shown = SystemClock.elapsedRealtime()
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("AppViewModel", "Reading details stopped", e)
+            }
+            if (changed > 0) refresh().join()
+            // Some systems show places without the permission: ask for it only if none came through.
+            val library = photos + videos
+            placesHidden = library.isNotEmpty() && library.none { it.lat != null } && !canReadPlace(getApplication())
+        }
     }
 
     private fun startFaceIndex() {

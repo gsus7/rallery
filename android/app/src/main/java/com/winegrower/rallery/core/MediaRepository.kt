@@ -4,11 +4,18 @@ import android.content.Context
 import android.media.MediaScannerConnection
 import android.os.Environment
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 
 class MediaRepository(private val context: Context) {
     private val scanner = MediaScanner(context)
+    // A few files at a time, so thumbnails still get their share of the storage.
+    private val detailReaders = Dispatchers.IO.limitedParallelism(3)
     val trashDir: String =
         File(Environment.getExternalStorageDirectory(), ".RalleryTrash").absolutePath
 
@@ -135,6 +142,32 @@ class MediaRepository(private val context: Context) {
 
     suspend fun pendingFaces(limit: Int = 12) = withContext(Dispatchers.IO) {
         parseObject(NativeCore.pendingFaces(limit))
+    }
+
+    /** Reads date and place from up to [limit] files. Returns how many were read and how many entries changed. */
+    suspend fun readDetails(limit: Int): Pair<Int, Int> {
+        val withPlace = canReadPlace(context)
+        val pending = withContext(Dispatchers.IO) { parseObject(NativeCore.pendingDetails(withPlace, limit)) }.getJSONArray("items")
+        if (pending.length() == 0) return 0 to 0
+        val read = coroutineScope {
+            List(pending.length()) { i ->
+                async(detailReaders) {
+                    val file = pending.getJSONObject(i)
+                    val details = readFileDetails(file.getString("path"), file.getString("kind"))
+                    JSONObject()
+                        .put("id", file.getString("id"))
+                        .put("mtime", file.getLong("mtime"))
+                        .put("size", file.getLong("size"))
+                        .put("withPlace", withPlace)
+                        .put("taken", details.taken)
+                        .put("lat", details.place?.first)
+                        .put("lon", details.place?.second)
+                }
+            }.awaitAll()
+        }
+        val result = withContext(Dispatchers.IO) { parseObject(NativeCore.saveDetails(JSONArray(read).toString())) }
+        // Files that changed meanwhile stay pending; a later scan brings them back.
+        return result.optInt("saved") to result.optInt("changed")
     }
 
     fun notifyMedia(paths: List<String>) {

@@ -1,6 +1,6 @@
 //! JSON-in/JSON-out API used by JNI. Every call returns a payload or `{"error":"..."}`.
 
-use crate::catalog::{self, item_json, Catalog, MediaItem};
+use crate::catalog::{self, item_json, Catalog, Details, MediaItem};
 use crate::faces::{self, FaceDb};
 use crate::prefs::MusicPrefs;
 use crate::store::{self, Store};
@@ -25,6 +25,8 @@ struct State {
 /// Files stay in the trash this long.
 const TRASH_DAYS: i64 = 30;
 const DAY_MS: i64 = 86_400_000;
+/// 1 January 1990, before digital cameras.
+const EARLIEST_PHOTO: i64 = 631_152_000_000;
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
@@ -529,6 +531,54 @@ pub fn pending_faces(limit: i32) -> ApiResult {
     Ok(state.faces.pending_media_ids(&state.catalog, limit.max(1) as usize))
 }
 
+/// Photos and videos whose capture date and place have not been read from the file yet.
+pub fn pending_details(with_place: bool, limit: i32) -> ApiResult {
+    let guard = state_mut()?;
+    let items: Vec<Value> = guard
+        .as_ref()
+        .unwrap()
+        .catalog
+        .items
+        .iter()
+        .filter(|i| i.needs_details(with_place))
+        .take(limit.max(1) as usize)
+        .map(|i| json!({ "id": i.id, "path": i.path, "kind": i.kind, "mtime": i.mtime, "size": i.size }))
+        .collect();
+    Ok(json!({ "items": items }))
+}
+
+#[derive(serde::Deserialize)]
+struct ReadDetails {
+    id: String,
+    #[serde(flatten)]
+    details: Details,
+}
+
+/// Stores what was read; returns how many entries now look different.
+pub fn save_details(payload: &str) -> ApiResult {
+    let read: Vec<ReadDetails> = serde_json::from_str(payload).map_err(|e| format!("bad details: {e}"))?;
+    let latest = now_ms() + DAY_MS;
+    let mut guard = state_mut()?;
+    let state = guard.as_mut().unwrap();
+    let (mut ids, mut changed) = (Vec::new(), 0);
+    for ReadDetails { id, mut details } in read {
+        let Some(item) = state.catalog.get_mut(&id) else { continue };
+        // The file was replaced while it was being read: the next round takes the new one.
+        if item.trashed || item.mtime != details.mtime || item.size != details.size {
+            continue;
+        }
+        // A camera with a dead battery writes a made-up date.
+        details.taken = details.taken.filter(|t| (EARLIEST_PHOTO..=latest).contains(t));
+        let before = (item.taken, item.lat, item.lon);
+        item.details = Some(details);
+        item.apply_details();
+        changed += (before != (item.taken, item.lat, item.lon)) as usize;
+        ids.push(id);
+    }
+    state.save_items(&ids)?;
+    Ok(json!({ "saved": ids.len(), "changed": changed }))
+}
+
 pub fn hidden_items() -> ApiResult {
     let guard = state_mut()?;
     let mut items: Vec<&MediaItem> = guard
@@ -740,6 +790,50 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(5));
         start(&dir);
         assert_eq!(lock().as_ref().unwrap().trash_epoch, first);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn details_from_the_file_fill_gaps_and_survive() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp();
+        start(&dir);
+        let scan = |mtime: i64| {
+            json!({"items": [
+                {"id": "image:1", "path": "/a.jpg", "name": "a.jpg", "kind": "image", "size": 5, "mtime": mtime, "taken": mtime},
+                {"id": "image:2", "path": "/b.jpg", "name": "b.jpg", "kind": "image", "size": 5, "mtime": 9, "taken": 1_600_000_000_000i64, "dated": true},
+                {"id": "document:3", "path": "/c.txt", "name": "c.txt", "kind": "document"},
+            ]})
+            .to_string()
+        };
+        let pending = |place| pending_details(place, 10).unwrap()["items"].as_array().unwrap().len();
+        let read = |id: &str, mtime: i64, place: bool, taken: i64| {
+            json!([{"id": id, "mtime": mtime, "size": 5, "withPlace": place, "taken": taken,
+                "lat": place.then_some(55.5), "lon": place.then_some(37.5)}])
+            .to_string()
+        };
+        let first = 1_700_000_000_000i64;
+        ingest_catalog(&scan(first)).unwrap();
+        assert_eq!(pending(false), 2);
+        let taken = 1_500_000_000_000i64;
+        assert_eq!(save_details(&read("image:1", first, false, taken)).unwrap()["changed"], 1);
+        // The system's own date wins; only the place is taken from the file.
+        save_details(&read("image:2", 9, true, taken)).unwrap();
+        assert_eq!((pending(false), pending(true)), (0, 1));
+        save_details(&read("image:1", first, true, taken)).unwrap();
+        for _ in 0..2 {
+            assert_eq!(ingest_catalog(&scan(first)).unwrap()["changed"], 0);
+            assert_eq!((item("image:1").unwrap()["taken"].clone(), pending(true)), (json!(taken), 0));
+            let second = item("image:2").unwrap();
+            assert_eq!((&second["taken"], &second["lat"]), (&json!(1_600_000_000_000i64), &json!(55.5)));
+            start(&dir);
+        }
+        // An edited file is read again, and until then its old details do not count.
+        ingest_catalog(&scan(first + 5)).unwrap();
+        assert_eq!((item("image:1").unwrap()["taken"].clone(), pending(true)), (json!(first + 5), 1));
+        assert_eq!(save_details(&read("image:1", first, true, taken)).unwrap()["saved"], 0);
+        assert_eq!(save_details(&read("image:1", first + 5, true, 0)).unwrap()["changed"], 1);
+        assert_eq!(item("image:1").unwrap()["taken"], first + 5);
         let _ = fs::remove_dir_all(dir);
     }
 

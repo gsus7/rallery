@@ -39,4 +39,6 @@ object NativeCore {
     @JvmStatic external fun splitMedia(personId: String, idsJson: String): String
     @JvmStatic external fun facesForMedia(id: String): String
     @JvmStatic external fun pendingFaces(limit: Int): String
+    @JvmStatic external fun pendingDetails(withPlace: Boolean, limit: Int): String
+    @JvmStatic external fun saveDetails(payload: String): String
 }

@@ -3,7 +3,6 @@ package com.winegrower.rallery.ui
 import android.Manifest
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -80,7 +79,7 @@ fun AppRoot(vm: AppViewModel = viewModel()) {
         return
     }
 
-    AskForLocationTags()
+    if (vm.placesHidden) AskForLocationTags(onGranted = vm::readDetails)
     val snack = remember { SnackbarHostState() }
     LaunchedEffect(Unit) {
         vm.messages.collect { snack.showSnackbar(it) }
@@ -111,20 +110,13 @@ fun AppRoot(vm: AppViewModel = viewModel()) {
     }
 }
 
-/** Asked once: without this permission the system cuts geotags out of every file the app reads. */
+/** Asked once: without this permission the system may cut geotags out of every file the app reads. */
 @Composable
-private fun AskForLocationTags() {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+private fun AskForLocationTags(onGranted: () -> Unit) {
     val context = LocalContext.current
-    val permission = Manifest.permission.ACCESS_MEDIA_LOCATION
     val prefs = remember { context.getSharedPreferences("ui", Context.MODE_PRIVATE) }
-    var ask by remember {
-        mutableStateOf(
-            context.checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED &&
-                !prefs.getBoolean("asked_location_tags", false),
-        )
-    }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    var ask by remember { mutableStateOf(!prefs.getBoolean("asked_location_tags", false)) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { if (it) onGranted() }
     fun close() {
         ask = false
         prefs.edit().putBoolean("asked_location_tags", true).apply()
@@ -132,13 +124,13 @@ private fun AskForLocationTags() {
     if (ask) {
         AlertDialog(
             onDismissRequest = ::close,
-            confirmButton = { TextButton(onClick = { close(); launcher.launch(permission) }) { Text("Продолжить") } },
+            confirmButton = { TextButton(onClick = { close(); launcher.launch(Manifest.permission.ACCESS_MEDIA_LOCATION) }) { Text("Продолжить") } },
             dismissButton = { TextButton(onClick = ::close) { Text("Не нужно") } },
             title = { Text("Место съёмки") },
             text = {
                 Text(
-                    "Android скрывает от приложений, где сделан снимок, и копии фото остаются без этой отметки. " +
-                        "Чтобы она сохранялась, выберите в следующем окне «Разрешить все».",
+                    "Похоже, Android скрывает, где сделаны снимки. Без этого не собрать сторис о поездках, " +
+                        "а копии фото теряют отметку о месте. Чтобы открыть её для Rallery, выберите в следующем окне «Разрешить все».",
                 )
             },
         )

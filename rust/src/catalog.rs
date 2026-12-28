@@ -51,6 +51,52 @@ pub struct MediaItem {
     /// When the file disappeared from scans, 0 while it is present.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub missing_since: i64,
+    /// Whether the system itself knows when this was taken; otherwise `taken` is only a guess.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<Details>,
+}
+
+/// What was read from inside the file, valid while its `mtime` and `size` stay the same.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Details {
+    pub mtime: i64,
+    pub size: u64,
+    /// False if the system was hiding geotags at that time, so they are worth another try.
+    pub with_place: bool,
+    #[serde(default)]
+    pub taken: Option<i64>,
+    #[serde(default)]
+    pub lat: Option<f64>,
+    #[serde(default)]
+    pub lon: Option<f64>,
+}
+
+impl MediaItem {
+    /// Fills the gaps left by the system with what the file says.
+    pub fn apply_details(&mut self) {
+        let Some(details) = &self.details else { return };
+        if !self.dated {
+            if let Some(taken) = details.taken {
+                self.taken = taken;
+            }
+        }
+        if self.lat.is_none() || self.lon.is_none() {
+            (self.lat, self.lon) = (details.lat, details.lon);
+        }
+    }
+
+    pub fn needs_details(&self, with_place: bool) -> bool {
+        if self.trashed || (self.kind != "image" && self.kind != "video") {
+            return false;
+        }
+        match &self.details {
+            Some(d) => d.mtime != self.mtime || d.size != self.size || (with_place && !d.with_place),
+            None => true,
+        }
+    }
 }
 
 fn is_zero(value: &i64) -> bool {
@@ -188,6 +234,9 @@ impl Catalog {
                 } else {
                     item.favorite = item.favorite || prev.favorite;
                     item.hidden = prev.hidden;
+                    item.details =
+                        prev.details.clone().filter(|d| d.mtime == item.mtime && d.size == item.size);
+                    item.apply_details();
                 }
             }
             self.items.push(item);

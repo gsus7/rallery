@@ -362,3 +362,23 @@ pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_pendingFaces<
 ) -> jstring {
     ret(&mut env, api::run(|| api::pending_faces(limit)))
 }
+
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_pendingDetails<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    with_place: jboolean,
+    limit: jint,
+) -> jstring {
+    ret(&mut env, api::run(|| api::pending_details(with_place != 0, limit)))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_saveDetails<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    payload: JString<'l>,
+) -> jstring {
+    let payload = arg(&mut env, &payload);
+    ret(&mut env, api::run(|| api::save_details(&payload)))
+}

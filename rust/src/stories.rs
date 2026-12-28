@@ -204,28 +204,64 @@ fn recent_story(pool: &[&MediaItem], now_ms: i64, music: &[(String, String)]) ->
     story_json("recent-week", "На этой неделе", picked, music)
 }
 
+const DAY_MS: i64 = 86_400_000;
+const AWAY_KM: f64 = 50.0;
+/// Photos of one trip are never further apart than this.
+const TRIP_GAP_MS: i64 = 3 * DAY_MS;
+
 fn trip_stories(pool: &[&MediaItem], music: &[(String, String)]) -> Vec<Value> {
-    let mut clusters: HashMap<(i32, i32), Vec<&MediaItem>> = HashMap::new();
-    for item in pool {
-        if let (Some(lat), Some(lon)) = (item.lat, item.lon) {
-            if lat.abs() < 0.01 && lon.abs() < 0.01 {
-                continue;
-            }
-            let key = ((lat * 10.0).round() as i32, (lon * 10.0).round() as i32);
-            clusters.entry(key).or_default().push(*item);
+    let mut placed: Vec<(&MediaItem, (f64, f64))> = pool
+        .iter()
+        .filter_map(|i| Some((*i, (i.lat?, i.lon?))))
+        .filter(|(_, (lat, lon))| lat.abs() >= 0.01 || lon.abs() >= 0.01)
+        .collect();
+    placed.sort_by_key(|(i, _)| i.taken);
+    let home = home(&placed);
+    let away = placed.into_iter().filter(|(_, place)| home.map_or(true, |h| distance_km(h, *place) > AWAY_KM));
+
+    let mut trips: Vec<Vec<&MediaItem>> = Vec::new();
+    for (item, _) in away {
+        match trips.last_mut() {
+            Some(trip) if item.taken - trip[trip.len() - 1].taken <= TRIP_GAP_MS => trip.push(item),
+            _ => trips.push(vec![item]),
         }
     }
-    let mut ranked: Vec<_> = clusters.into_iter().filter(|(_, v)| v.len() >= 6).collect();
-    ranked.sort_by(|a, b| b.1.len().cmp(&a.1.len()));
-    ranked
-        .into_iter()
+    trips
+        .iter()
+        .rev()
+        .filter(|trip| trip.len() >= 6)
         .take(3)
-        .filter_map(|((la, lo), items)| {
-            let picked = spread_by_key(&items, |i| ymd(i.taken).0, 20);
-            let title = format!("Поездка {:.1}, {:.1}", la as f64 / 10.0, lo as f64 / 10.0);
-            story_json(&format!("trip-{la}-{lo}"), &title, picked, music)
+        .filter_map(|trip| {
+            let (y, m, d) = ymd(trip[0].taken);
+            let picked = spread_by_key(trip, |i| (i.taken / DAY_MS) as i32, 20);
+            let title = format!("Поездка, {} {y}", month_name_ru(m));
+            story_json(&format!("trip-{y}-{m:02}-{d:02}"), &title, picked, music)
         })
         .collect()
+}
+
+/// The area photographed on the largest number of days, if that went on for at least a month.
+fn home(placed: &[(&MediaItem, (f64, f64))]) -> Option<(f64, f64)> {
+    let mut areas: HashMap<(i32, i32), Vec<&(&MediaItem, (f64, f64))>> = HashMap::new();
+    for photo in placed {
+        let (lat, lon) = photo.1;
+        areas.entry(((lat * 5.0).round() as i32, (lon * 5.0).round() as i32)).or_default().push(photo);
+    }
+    let days = |photos: &[&(&MediaItem, (f64, f64))]| {
+        photos.iter().map(|p| p.0.taken.div_euclid(DAY_MS)).collect::<HashSet<_>>().len()
+    };
+    let photos = areas
+        .into_values()
+        .filter(|p| p[p.len() - 1].0.taken - p[0].0.taken >= 30 * DAY_MS)
+        .max_by_key(|p| (days(p), p.len(), p[0].0.taken))?;
+    Some(photos[0].1)
+}
+
+fn distance_km(a: (f64, f64), b: (f64, f64)) -> f64 {
+    let (lat1, lat2) = (a.0.to_radians(), b.0.to_radians());
+    let half = |x: f64| (x / 2.0).sin().powi(2);
+    let h = half(lat2 - lat1) + lat1.cos() * lat2.cos() * half((b.1 - a.1).to_radians());
+    2.0 * 6371.0 * h.sqrt().min(1.0).asin()
 }
 
 #[allow(dead_code)]
@@ -264,6 +300,8 @@ mod tests {
             trash_path: String::new(),
             original_path: String::new(),
             missing_since: 0,
+            dated: false,
+            details: None,
         }
     }
 
@@ -282,5 +320,33 @@ mod tests {
         let v = generate(&cat, &MusicPrefs::default(), now);
         let stories = v["stories"].as_array().unwrap();
         assert!(!stories.is_empty());
+    }
+
+    #[test]
+    fn trips_leave_out_home() {
+        let start = 1_690_000_000_000i64;
+        let at = |id: String, day: i64, lat: f64, lon: f64| MediaItem {
+            lat: Some(lat),
+            lon: Some(lon),
+            ..img(&id, start + day * DAY_MS)
+        };
+        let mut cat = Catalog::default();
+        // Many days at home, then two journeys to the same city half a year apart.
+        cat.items = (0..40).map(|d| at(format!("home{d}"), d * 5, 55.75, 37.6)).collect();
+        for (trip, day) in [("first", 20), ("second", 190)] {
+            cat.items.extend((0..8).map(|n| at(format!("{trip}{n}"), day + n / 3, 59.93, 30.33)));
+        }
+        cat.rebuild_index();
+        let trips = |cat: &Catalog| -> Vec<Value> {
+            let pool: Vec<&MediaItem> = cat.items.iter().collect();
+            trip_stories(&pool, &[])
+        };
+        let found = trips(&cat);
+        assert_eq!(found.len(), 2);
+        assert_eq!((&found[0]["title"], &found[0]["count"]), (&json!("Поездка, январь 2024"), &json!(8)));
+        assert!(found.iter().all(|t| t["itemIds"].as_array().unwrap().iter().all(|i| !i.as_str().unwrap().starts_with("home"))));
+        // Only one short stay is known: that is a trip, not a home.
+        cat.items.retain(|i| i.id.starts_with("first"));
+        assert_eq!(trips(&cat).len(), 1);
     }
 }
