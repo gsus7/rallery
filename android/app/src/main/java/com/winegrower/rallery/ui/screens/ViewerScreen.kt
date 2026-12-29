@@ -113,9 +113,12 @@ fun ViewerScreen(vm: AppViewModel, screen: Screen.Viewer) {
                 Row(Modifier.fillMaxWidth().background(Color(0x88000000)).statusBarsPadding().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
                     TextButton(onClick = { vm.back() }) { Text("Назад", color = Color.White) }
                     Text(item.name, color = Color.White, modifier = Modifier.weight(1f), maxLines = 1)
-                    IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, null, tint = Color.White) }
+                    IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "Ещё", tint = Color.White) }
                     DropdownMenu(menu, { menu = false }) {
                         DropdownMenuItem({ Text("Информация") }, { menu = false; info = true })
+                        if (item.lat != null && item.lon != null) {
+                            DropdownMenuItem({ Text("На карте") }, { menu = false; vm.open(Screen.Map(item)) })
+                        }
                         if (item.kind == "image") {
                             DropdownMenuItem({ Text("Использовать как обои") }, { menu = false; vm.setWallpaper(item) })
                             DropdownMenuItem({ Text("Фото контакта") }, { menu = false; MediaActions.setContactPhoto(context, item) })

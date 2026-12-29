@@ -120,7 +120,7 @@ fun GridScreen(
                     // A closed field must not keep filtering the library unnoticed.
                     if (!search && vm.query.isNotEmpty()) vm.search("")
                 }) { Icon(Icons.Filled.Search, "Поиск") }
-                if (showStories) IconButton(onClick = { vm.open(Screen.Map) }) { Icon(Icons.Filled.Map, "Карта") }
+                if (showStories) IconButton(onClick = { vm.open(Screen.Map()) }) { Icon(Icons.Filled.Map, "Карта") }
                 IconButton(onClick = { vm.open(Screen.Favorites) }) { Icon(Icons.Filled.Favorite, "Избранное") }
                 IconButton(onClick = { vm.open(Screen.People) }) { Icon(Icons.Filled.People, "Люди") }
                 IconButton(onClick = { vm.open(Screen.Hidden) }) { Icon(Icons.Filled.VisibilityOff, "Скрытые") }

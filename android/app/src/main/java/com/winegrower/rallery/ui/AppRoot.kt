@@ -156,7 +156,7 @@ private fun Overlay(vm: AppViewModel, screen: Screen) {
         Screen.Favorites -> GridScreen(vm, "Избранное", vm.favorites, showStories = false, onBack = { vm.back() })
         Screen.Equalizer -> EqualizerScreen(vm)
         Screen.Player -> PlayerScreen(vm)
-        Screen.Map -> MapScreen(vm)
+        is Screen.Map -> MapScreen(vm, screen.item)
         is Screen.Place -> {
             val items = remember(vm.photos, vm.videos, screen) {
                 val known = (vm.photos + vm.videos).associateBy { it.id }

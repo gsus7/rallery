@@ -179,7 +179,8 @@ private fun cluster(points: List<Point>, level: Int): List<Cluster> {
 }
 
 /** Shows as much of the library as fits, or the whole world when there is nothing to show. */
-private fun startView(points: List<Point>, size: IntSize, density: Float): MapState {
+private fun startView(points: List<Point>, size: IntSize, density: Float, target: MediaItem?): MapState {
+    points.find { it.item.id == target?.id }?.let { return MapState(it.x, it.y, 11.0) }
     if (points.isEmpty()) return MapState(0.6, 0.35, 2.0)
     val left = points.minOf { it.x }
     val right = points.maxOf { it.x }
@@ -193,14 +194,17 @@ private fun startView(points: List<Point>, size: IntSize, density: Float): MapSt
 }
 
 @Composable
-fun MapScreen(vm: AppViewModel) {
+fun MapScreen(vm: AppViewModel, target: MediaItem? = null) {
     val context = LocalContext.current
     val density = LocalDensity.current.density
     val focus = LocalFocusManager.current
     var world by remember { mutableStateOf<WorldMap?>(null) }
-    LaunchedEffect(Unit) { world = withContext(Dispatchers.Default) { WorldMap.load(context) } }
+    LaunchedEffect(Unit) { world = withContext(Dispatchers.Default) { WorldMap.get(context) } }
     val points = remember(vm.photos, vm.videos) {
-        (vm.photos + vm.videos).mapNotNull { item ->
+        val library = vm.photos + vm.videos
+        // A hidden photo is shown on the map only when it was opened from there itself.
+        val missing = target.takeIf { it != null && library.none { item -> item.id == it.id } }
+        (library + listOfNotNull(missing)).mapNotNull { item ->
             val lat = item.lat ?: return@mapNotNull null
             val lon = item.lon ?: return@mapNotNull null
             Point(item, mercatorX(lon), mercatorY(lat))
@@ -215,7 +219,7 @@ fun MapScreen(vm: AppViewModel) {
             CircularProgressIndicator(Modifier.align(Alignment.Center))
             return@Box
         }
-        val state = saved ?: startView(points, size, density).also { saved = it }
+        val state = saved ?: startView(points, size, density, target).also { saved = it }
         state.density = density
         LaunchedEffect(size) { state.size = size }
 
@@ -234,7 +238,7 @@ fun MapScreen(vm: AppViewModel) {
                 },
         ) {
             MapCanvas(map, state)
-            Markers(state, points) { group ->
+            Markers(state, points, target?.id) { group ->
                 openPhotos(group.points, map.cityAt(group.x, group.y)?.name ?: "Фото на карте")
             }
         }
@@ -312,7 +316,7 @@ private fun MapSearch(vm: AppViewModel, map: WorldMap, points: List<Point>, modi
 }
 
 @Composable
-private fun Markers(state: MapState, points: List<Point>, onOpen: (Cluster) -> Unit) {
+private fun Markers(state: MapState, points: List<Point>, target: String?, onOpen: (Cluster) -> Unit) {
     val context = LocalContext.current
     val level by remember(state) { derivedStateOf { floor(state.zoom).toInt() } }
     var clusters by remember { mutableStateOf<List<Cluster>>(emptyList()) }
@@ -320,18 +324,20 @@ private fun Markers(state: MapState, points: List<Point>, onOpen: (Cluster) -> U
     val half = with(LocalDensity.current) { MARKER_DP.dp.toPx() / 2 }
     val visible by remember(state) { derivedStateOf { clusters.filter { state.sees(it.x, it.y, half) } } }
     for (group in visible) {
-        key(group.cover.id) {
+        val chosen = group.points.find { it.item.id == target }?.item
+        val cover = chosen ?: group.cover
+        key(cover.id) {
             Box(
                 Modifier
                     .offset { IntOffset((state.screenX(group.x) - half).roundToInt(), (state.screenY(group.y) - half).roundToInt()) }
                     .size(MARKER_DP.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(Palette.card)
-                    .border(2.dp, Palette.rust, RoundedCornerShape(12.dp))
+                    .border(if (chosen != null) 4.dp else 2.dp, if (chosen != null) Palette.sand else Palette.rust, RoundedCornerShape(12.dp))
                     .clickable { onOpen(group) },
             ) {
                 AsyncImage(
-                    remember(group.cover) { thumbRequest(context, group.cover) },
+                    remember(cover) { thumbRequest(context, cover) },
                     "Снимков здесь: ${group.points.size}",
                     Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop,

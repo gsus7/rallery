@@ -3,6 +3,7 @@ package com.winegrower.rallery.core
 import android.content.Context
 import android.media.MediaScannerConnection
 import android.os.Environment
+import com.winegrower.rallery.map.TripNames
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -14,6 +15,7 @@ import java.io.File
 
 class MediaRepository(private val context: Context) {
     private val scanner = MediaScanner(context)
+    private val tripNames = TripNames(context)
     // A few files at a time, so thumbnails still get their share of the storage.
     private val detailReaders = Dispatchers.IO.limitedParallelism(3)
     val trashDir: String =
@@ -95,7 +97,7 @@ class MediaRepository(private val context: Context) {
     }
 
     suspend fun stories() = withContext(Dispatchers.IO) {
-        parseStories(NativeCore.stories(System.currentTimeMillis()))
+        tripNames.apply(parseStories(NativeCore.stories(System.currentTimeMillis())))
     }
 
     suspend fun storyItems(ids: List<String>) = withContext(Dispatchers.IO) {

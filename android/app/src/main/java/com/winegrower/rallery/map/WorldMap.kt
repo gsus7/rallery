@@ -3,6 +3,7 @@ package com.winegrower.rallery.map
 import android.content.Context
 import android.graphics.Path
 import android.util.LruCache
+import java.lang.ref.SoftReference
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.zip.Inflater
@@ -198,14 +199,20 @@ class WorldMap private constructor(private val file: ByteBuffer) {
     }
 
     /** The town a place belongs to: a big city reaches further than a village next to it. */
-    fun cityAt(x: Double, y: Double): City? {
+    fun cityAt(x: Double, y: Double): City? = nearest(x, y, 60, 0)
+
+    /** Like [cityAt], but names the known town nearby rather than a village right here. */
+    fun mainCityAt(x: Double, y: Double): City? = nearest(x, y, 10, 15_000) ?: cityAt(x, y)
+
+    private fun nearest(x: Double, y: Double, withinKm: Int, population: Int): City? {
         // A box first: the exact distance is slow for the whole list.
         val reach = 0.004 / cos(Math.toRadians(latitude(y))).coerceAtLeast(0.1)
         return cities.asSequence()
+            .takeWhile { it.population >= population }
             .filter { it.x - x < reach && x - it.x < reach && it.y - y < reach && y - it.y < reach }
             .map { it to kilometres(it.x, it.y, x, y) - it.radiusKm }
             .minByOrNull { it.second }
-            ?.takeIf { it.second < 60 }?.first
+            ?.takeIf { it.second < withinKm }?.first
     }
 
     /** Names that start with the text go before names that have it at the start of another word. */
@@ -308,7 +315,14 @@ class WorldMap private constructor(private val file: ByteBuffer) {
         private const val MAGIC = "RMAP1"
         private const val STORED_LEVEL = 6
 
-        fun load(context: Context): WorldMap {
+        // Dropped by the system when memory runs short.
+        private var last = SoftReference<WorldMap>(null)
+
+        /** Reads the map if it is not in memory: takes a moment, so never on the main thread. */
+        @Synchronized
+        fun get(context: Context): WorldMap = last.get() ?: load(context).also { last = SoftReference(it) }
+
+        private fun load(context: Context): WorldMap {
             val bytes = context.assets.open("map.bin").use { it.readBytes() }
             check(String(bytes, 0, MAGIC.length, Charsets.US_ASCII) == MAGIC) { "Not a map" }
             return WorldMap(ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN))

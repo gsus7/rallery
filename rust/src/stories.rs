@@ -234,8 +234,13 @@ fn trip_stories(pool: &[&MediaItem], music: &[(String, String)]) -> Vec<Value> {
         .filter_map(|trip| {
             let (y, m, d) = ymd(trip[0].taken);
             let picked = spread_by_key(trip, |i| (i.taken / DAY_MS) as i32, 20);
-            let title = format!("Поездка, {} {y}", month_name_ru(m));
-            story_json(&format!("trip-{y}-{m:02}-{d:02}"), &title, picked, music)
+            // The app knows the towns and puts a name in place of "Поездка".
+            let when = format!("{} {y}", month_name_ru(m));
+            let places: Vec<_> = picked.iter().map(|i| json!([i.lat, i.lon])).collect();
+            let mut story = story_json(&format!("trip-{y}-{m:02}-{d:02}"), &format!("Поездка, {when}"), picked, music)?;
+            story["when"] = json!(when);
+            story["places"] = json!(places);
+            Some(story)
         })
         .collect()
 }
@@ -344,6 +349,7 @@ mod tests {
         let found = trips(&cat);
         assert_eq!(found.len(), 2);
         assert_eq!((&found[0]["title"], &found[0]["count"]), (&json!("Поездка, январь 2024"), &json!(8)));
+        assert_eq!((&found[0]["when"], &found[0]["places"][7]), (&json!("январь 2024"), &json!([59.93, 30.33])));
         assert!(found.iter().all(|t| t["itemIds"].as_array().unwrap().iter().all(|i| !i.as_str().unwrap().starts_with("home"))));
         // Only one short stay is known: that is a trip, not a home.
         cat.items.retain(|i| i.id.starts_with("first"));

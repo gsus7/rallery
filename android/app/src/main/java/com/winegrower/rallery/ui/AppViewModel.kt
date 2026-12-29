@@ -57,7 +57,8 @@ sealed interface Screen {
     data class Person(val person: PersonItem) : Screen
     data object Equalizer : Screen
     data object Player : Screen
-    data object Map : Screen
+    /** With an [item], opens at the place where it was taken. */
+    data class Map(val item: MediaItem? = null) : Screen
     /** Photos chosen on the map. */
     data class Place(val title: String, val ids: List<String>) : Screen
 }

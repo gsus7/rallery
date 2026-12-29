@@ -48,6 +48,9 @@ data class StoryItem(
     val itemIds: List<String>,
     val musicId: String?,
     val musicPath: String?,
+    /** For a trip: its month, and latitude with longitude of its photos. */
+    val whenText: String = "",
+    val places: List<Pair<Double, Double>> = emptyList(),
 )
 
 data class PersonItem(
@@ -151,6 +154,10 @@ fun parseStories(raw: String): List<StoryItem> {
                     itemIds = buildList { for (j in 0 until ids.length()) add(ids.getString(j)) },
                     musicId = if (s.isNull("musicId")) null else s.optString("musicId"),
                     musicPath = if (s.isNull("musicPath")) null else s.optString("musicPath"),
+                    whenText = s.optString("when"),
+                    places = s.optJSONArray("places")?.let { list ->
+                        List(list.length()) { j -> list.getJSONArray(j).run { getDouble(0) to getDouble(1) } }
+                    }.orEmpty(),
                 ),
             )
         }
