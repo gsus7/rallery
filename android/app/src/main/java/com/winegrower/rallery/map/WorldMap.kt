@@ -40,6 +40,8 @@ class Tile(val paths: Map<Layer, Path>)
 class City(val name: String, val latin: String, val x: Double, val y: Double, val population: Int, val country: String) {
     /** Roughly how far the built-up area reaches. */
     val radiusKm: Double get() = 0.02 * population.toDouble().pow(0.45)
+    val lat: Double get() = latitude(y)
+    val lon: Double get() = x * 360 - 180
 }
 
 class Country(val name: String, val x: Double, val y: Double, val minZoom: Float)
@@ -230,6 +232,26 @@ class WorldMap private constructor(private val file: ByteBuffer) {
             }
         }
         return (first + second).take(limit)
+    }
+
+    /**
+     * Every town called [text], with how far from its middle photos count as taken there. "Ростов" also means
+     * Ростов-на-Дону; "Рим" does not mean Римини, but a name typed only in part still finds larger towns.
+     */
+    fun named(text: String): List<Pair<City, Double>> {
+        val query = text.trim()
+        val whole = ArrayList<Pair<City, Double>>()
+        val begun = ArrayList<Pair<City, Double>>()
+        for (city in cities) {
+            val ends = listOf(city.name, city.latin).flatMap { name ->
+                (0..name.length - query.length)
+                    .filter { (it == 0 || !name[it - 1].isLetterOrDigit()) && startsWith(name, it, query) }
+                    .map { it + query.length == name.length || !name[it + query.length].isLetterOrDigit() }
+            }
+            if (ends.any { it }) whole.add(city to city.radiusKm + 10)
+            else if (ends.isNotEmpty() && city.population >= 15_000) begun.add(city to city.radiusKm + 3)
+        }
+        return whole.ifEmpty { begun }
     }
 
     private fun hasWord(name: String, query: String) =

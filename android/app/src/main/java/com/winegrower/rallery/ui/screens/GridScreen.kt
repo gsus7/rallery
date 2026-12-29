@@ -132,7 +132,7 @@ fun GridScreen(
                 value = vm.query,
                 onValueChange = { vm.search(it) },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-                placeholder = { Text("Имя, папка или дата") },
+                placeholder = { Text(if (documents) "Имя, папка или дата" else "Имя, папка, дата или город") },
                 singleLine = true,
             )
         }

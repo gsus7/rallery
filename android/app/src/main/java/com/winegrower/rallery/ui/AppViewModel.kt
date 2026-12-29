@@ -259,8 +259,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun refreshAll() {
-        photos = repo.list("image", query).items
-        videos = repo.list("video", query).items
+        val query = query
+        val towns = repo.townsIn(query)
+        photos = repo.list("image", query, towns).items
+        videos = repo.list("video", query, towns).items
         documents = repo.list("document", query).items
         audio = repo.list("audio", query).items
         stories = runCatching { repo.stories() }.getOrDefault(emptyList())

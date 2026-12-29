@@ -50,15 +50,17 @@ pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_listItems<'l>
     _class: JClass<'l>,
     kind: JString<'l>,
     query: JString<'l>,
+    towns: JString<'l>,
     offset: jint,
     limit: jint,
     include_hidden: jboolean,
 ) -> jstring {
     let kind = arg(&mut env, &kind);
     let query = arg(&mut env, &query);
+    let towns = arg(&mut env, &towns);
     ret(
         &mut env,
-        api::run(|| api::list_items(&kind, &query, offset, limit, include_hidden != 0)),
+        api::run(|| api::list_items(&kind, &query, &towns, offset, limit, include_hidden != 0)),
     )
 }
 

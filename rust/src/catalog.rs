@@ -1,5 +1,6 @@
 //! In-memory media catalog ingested from MediaStore / filesystem scans.
 
+use crate::stories::distance_km;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -278,7 +279,14 @@ impl Catalog {
         diff
     }
 
-    pub fn visible<'a>(&'a self, kind: Option<&str>, query: &str, include_hidden: bool) -> Vec<&'a MediaItem> {
+    /// `towns` are the towns that the query may mean; photos taken there are found as well.
+    pub fn visible<'a>(
+        &'a self,
+        kind: Option<&str>,
+        query: &str,
+        towns: &[TownQuery],
+        include_hidden: bool,
+    ) -> Vec<&'a MediaItem> {
         let q = query.trim().to_lowercase();
         let mut out: Vec<&MediaItem> = self
             .items
@@ -290,10 +298,7 @@ impl Catalog {
                 if q.is_empty() {
                     return true;
                 }
-                item.name.to_lowercase().contains(&q)
-                    || item.bucket.to_lowercase().contains(&q)
-                    || item.path.to_lowercase().contains(&q)
-                    || date_label(item.taken).to_lowercase().contains(&q)
+                has_text(item, &q) || towns.iter().any(|t| t.matches(item))
             })
             .collect();
         out.sort_by(|a, b| b.taken.cmp(&a.taken).then(a.name.cmp(&b.name)));
@@ -445,9 +450,37 @@ pub fn folder_name(path: &str) -> String {
         .unwrap_or_else(|| "Папка".into())
 }
 
-pub fn date_label(ms: i64) -> String {
+/// `text` is in lower case.
+fn has_text(item: &MediaItem, text: &str) -> bool {
+    item.name.to_lowercase().contains(text)
+        || item.bucket.to_lowercase().contains(text)
+        || item.path.to_lowercase().contains(text)
+        || date_label(item.taken).contains(text)
+}
+
+/// A search that names a town and maybe something else: "Сочи 2023".
+#[derive(Debug, Deserialize)]
+pub struct TownQuery {
+    /// Words that the photo has to match besides the place.
+    rest: String,
+    /// Latitude, longitude and reach in kilometres of every town with that name.
+    places: Vec<(f64, f64, f64)>,
+}
+
+impl TownQuery {
+    fn matches(&self, item: &MediaItem) -> bool {
+        let (Some(lat), Some(lon)) = (item.lat, item.lon) else { return false };
+        // The latitude alone rules out almost every town without trigonometry.
+        self.places.iter().any(|&(town_lat, town_lon, km)| {
+            (lat - town_lat).abs() * 111.0 < km && distance_km((lat, lon), (town_lat, town_lon)) < km
+        }) && self.rest.to_lowercase().split_whitespace().all(|word| has_text(item, word))
+    }
+}
+
+/// How a date can be searched for: "05.04.2023 апрель 2023".
+fn date_label(ms: i64) -> String {
     let (y, m, d) = ymd(ms);
-    format!("{d:02}.{m:02}.{y}")
+    format!("{d:02}.{m:02}.{y} {} {y}", month_name_ru(m))
 }
 
 pub fn ymd(ms: i64) -> (i32, u32, u32) {
@@ -514,11 +547,32 @@ mod tests {
             {"id":"image:2","path":"/sdcard/DCIM/b.jpg","name":"b.jpg","kind":"image","taken":1800000000000,"width":1000,"height":800,"bucket":"Camera","bucketPath":"/sdcard/DCIM"}
         ]}"#;
         cat.ingest(parse_scan(json).unwrap(), 1);
-        let vis = cat.visible(Some("image"), "", false);
+        let vis = cat.visible(Some("image"), "", &[], false);
         assert_eq!(vis.len(), 2);
         assert_eq!(vis[0].id, "image:2");
         let folders = cat.folders("image");
         assert_eq!(folders["folders"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn search_finds_towns_and_dates() {
+        let mut cat = Catalog::default();
+        let json = r#"{"items":[
+            {"id":"image:1","path":"/d/a.jpg","name":"a.jpg","kind":"image","taken":1700000000000,"bucket":"D","bucketPath":"/d","lat":43.6,"lon":39.73},
+            {"id":"image:2","path":"/d/b.jpg","name":"b.jpg","kind":"image","taken":1600000000000,"bucket":"D","bucketPath":"/d","lat":43.61,"lon":39.72},
+            {"id":"image:3","path":"/d/c.jpg","name":"c.jpg","kind":"image","taken":1700000000000,"bucket":"D","bucketPath":"/d","lat":55.75,"lon":37.6},
+            {"id":"image:4","path":"/d/sochi.jpg","name":"Сочи.jpg","kind":"image","taken":1500000000000,"bucket":"D","bucketPath":"/d"}
+        ]}"#;
+        cat.ingest(parse_scan(json).unwrap(), 1);
+        let find = |query: &str, rest: &str| -> Vec<String> {
+            let towns = [TownQuery { rest: rest.into(), places: vec![(43.6, 39.73, 16.0)] }];
+            cat.visible(None, query, &towns, false).iter().map(|i| i.id.clone()).collect()
+        };
+        assert_eq!(find("сочи", ""), ["image:1", "image:2", "image:4"]);
+        assert_eq!(find("сочи 2023", "2023"), ["image:1"]);
+        assert_eq!(find("сочи ноябрь 2023", "Ноябрь 2023"), ["image:1"]);
+        let by_date: Vec<_> = cat.visible(None, "Ноябрь 2023", &[], false).iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(by_date, ["image:1", "image:3"]);
     }
 
     #[test]
@@ -577,6 +631,6 @@ mod tests {
         item.path = "/trash/1".into();
         cat.ingest(vec![file("image:1", "/other", 1)], 2);
         assert_eq!(cat.items.iter().filter(|i| i.trashed).count(), 1);
-        assert_eq!(cat.visible(None, "", false).len(), 1);
+        assert_eq!(cat.visible(None, "", &[], false).len(), 1);
     }
 }

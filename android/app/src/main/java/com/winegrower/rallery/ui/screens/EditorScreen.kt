@@ -2,6 +2,7 @@ package com.winegrower.rallery.ui.screens
 
 import android.graphics.RectF
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -28,6 +30,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Redo
@@ -50,6 +53,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,6 +68,9 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -71,8 +78,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.winegrower.rallery.core.MediaItem
 import com.winegrower.rallery.core.thumbRequest
@@ -81,6 +90,7 @@ import com.winegrower.rallery.editor.CropRatio
 import com.winegrower.rallery.editor.EditorSession
 import com.winegrower.rallery.editor.Layer
 import com.winegrower.rallery.editor.LayerContent
+import com.winegrower.rallery.editor.TextFont
 import com.winegrower.rallery.editor.Zoom
 import com.winegrower.rallery.ui.AppViewModel
 import com.winegrower.rallery.ui.CropBox
@@ -118,6 +128,8 @@ private fun PhotoEditor(vm: AppViewModel, session: EditorSession) {
     val scope = rememberCoroutineScope()
     var leaving by remember { mutableStateOf(false) }
     var picking by rememberSaveable { mutableStateOf(false) }
+    // The layer whose text is being changed, or NEW_LABEL.
+    var labelled by rememberSaveable { mutableStateOf<Long?>(null) }
     val busy = session.saving
     LaunchedEffect(session) { session.load() }
     fun close() {
@@ -164,19 +176,25 @@ private fun PhotoEditor(vm: AppViewModel, session: EditorSession) {
                     EditorPane(session, Modifier.weight(1f).fillMaxHeight().padding(12.dp))
                     Column(Modifier.width(360.dp).fillMaxHeight().verticalScroll(rememberScrollState())) {
                         EditorTabs(session, !busy)
-                        EditorControls(session, !busy) { picking = true }
+                        EditorControls(session, !busy, onPick = { picking = true }, onLabel = { labelled = it })
                     }
                 }
             } else {
                 Column(Modifier.fillMaxSize()) {
                     EditorPane(session, Modifier.weight(1f).fillMaxWidth().padding(12.dp))
-                    EditorControls(session, !busy) { picking = true }
+                    EditorControls(session, !busy, onPick = { picking = true }, onLabel = { labelled = it })
                     EditorTabs(session, !busy)
                 }
             }
         }
     }
 
+    labelled?.let { id ->
+        LabelDialog(session.document.layer(id)?.content as? LayerContent.Label, onClose = { labelled = null }) { label ->
+            session.putLabel(id.takeIf { it != NEW_LABEL }, label)
+            labelled = null
+        }
+    }
     if (leaving) {
         AlertDialog(
             onDismissRequest = { leaving = false },
@@ -197,10 +215,10 @@ private fun EditorPane(session: EditorSession, modifier: Modifier) = when (sessi
 }
 
 @Composable
-private fun EditorControls(session: EditorSession, enabled: Boolean, onPick: () -> Unit) = when (session.tab) {
+private fun EditorControls(session: EditorSession, enabled: Boolean, onPick: () -> Unit, onLabel: (Long) -> Unit) = when (session.tab) {
     "crop" -> CropControls(session, enabled)
     "draw" -> BrushControls(session, enabled)
-    "layers" -> LayerControls(session, enabled, onPick)
+    "layers" -> LayerControls(session, enabled, onPick, onLabel)
     else -> AdjustControls(session, enabled)
 }
 
@@ -324,7 +342,7 @@ private fun AdjustControls(session: EditorSession, enabled: Boolean) {
 }
 
 @Composable
-private fun ColorRow(chosen: Int?, enabled: Boolean, onPick: (Int) -> Unit) {
+private fun ColorRow(chosen: Int?, enabled: Boolean, purpose: String = "", onPick: (Int) -> Unit) {
     Row(
         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -339,7 +357,7 @@ private fun ColorRow(chosen: Int?, enabled: Boolean, onPick: (Int) -> Unit) {
                     .background(color)
                     .border(if (selected) 4.dp else 1.dp, if (selected) Palette.rust else Color.Gray, CircleShape)
                     .clickable(enabled) { onPick(color.toArgb()) }
-                    .semantics { contentDescription = name },
+                    .semantics { contentDescription = purpose + name },
             )
         }
     }
@@ -365,27 +383,19 @@ private fun BrushControls(session: EditorSession, enabled: Boolean) {
 }
 
 @Composable
-private fun LayerControls(session: EditorSession, enabled: Boolean, onPick: () -> Unit) {
+private fun LayerControls(session: EditorSession, enabled: Boolean, onPick: () -> Unit, onLabel: (Long) -> Unit) {
     val layers = session.document.layers
     val selected = session.document.layer(session.selected)
-    // The layer whose text is being changed, or NEW_LABEL.
-    var labelled by rememberSaveable { mutableStateOf<Long?>(null) }
-    labelled?.let { id ->
-        LabelDialog(session.document.layer(id)?.content as? LayerContent.Label, onClose = { labelled = null }) { label ->
-            session.putLabel(id.takeIf { it != NEW_LABEL }, label)
-            labelled = null
-        }
-    }
     Column(Modifier.padding(horizontal = 12.dp)) {
         Row {
             TextButton(enabled = enabled, onClick = onPick) { Text("+ Картинка") }
             TextButton(enabled = enabled, onClick = session::addDrawing) { Text("+ Рисунок") }
-            TextButton(enabled = enabled, onClick = { labelled = NEW_LABEL }) { Text("+ Текст") }
+            TextButton(enabled = enabled, onClick = { onLabel(NEW_LABEL) }) { Text("+ Текст") }
         }
         // The top row is the layer closest to the viewer.
         LazyColumn(Modifier.heightIn(max = 208.dp)) {
             items(layers.asReversed(), key = { it.id }) { layer ->
-                LayerRow(session, layer, layer.id == session.selected, enabled) { labelled = layer.id }
+                LayerRow(session, layer, layer.id == session.selected, enabled) { onLabel(layer.id) }
             }
             item {
                 Text("Фото", Modifier.fillMaxWidth().clickable(enabled) { session.selected = null }.padding(12.dp), color = Palette.sand)
@@ -410,26 +420,74 @@ private fun LabelDialog(old: LayerContent.Label?, onClose: () -> Unit, onDone: (
     var color by rememberSaveable { mutableIntStateOf(old?.color ?: Color.White.toArgb()) }
     var bold by rememberSaveable { mutableStateOf(old?.bold ?: true) }
     var plate by rememberSaveable { mutableStateOf(old?.plate ?: false) }
+    var font by rememberSaveable { mutableStateOf(old?.font ?: TextFont.Plain) }
+    var outlined by rememberSaveable { mutableStateOf(old != null && old.outline > 0f) }
+    var outline by rememberSaveable { mutableFloatStateOf(old?.outline?.takeIf { it > 0f } ?: 0.06f) }
+    // Until a colour is picked, the outline stands out from the letters whatever their colour is.
+    var outlineColor by rememberSaveable { mutableStateOf(old?.outlineColor?.takeIf { old.outline > 0f }) }
+    val edge = outlineColor ?: (if (Color(color).luminance() > 0.2f) Color.Black else Color.White).toArgb()
+    val label = remember(text.text, color, bold, plate, font, outlined, outline, edge) {
+        LayerContent.Label(text.text.trim(), color, bold, plate, font, if (outlined) outline else 0f, edge)
+    }
     val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { focus.requestFocus() }
     AlertDialog(
         onDismissRequest = onClose,
         confirmButton = {
-            TextButton(enabled = text.text.isNotBlank(), onClick = { onDone(LayerContent.Label(text.text.trim(), color, bold, plate)) }) { Text("Готово") }
+            TextButton(enabled = label.text.isNotEmpty(), onClick = { onDone(label) }) { Text("Готово") }
         },
         dismissButton = { TextButton(onClick = onClose) { Text("Отмена") } },
-        title = { Text("Текст") },
         text = {
             Column {
-                OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth().focusRequester(focus), maxLines = 4)
-                ColorRow(color, enabled = true) { color = it }
-                Row {
-                    TextButton(onClick = { bold = !bold }) { Text("Жирный", color = if (bold) Palette.rust else Palette.sand) }
-                    TextButton(onClick = { plate = !plate }) { Text("Подложка", color = if (plate) Palette.rust else Palette.sand) }
+                LabelPreview(if (label.text.isEmpty()) label.copy(text = "Текст") else label)
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth().focusRequester(focus), label = { Text("Текст") }, maxLines = 4)
+                    // Here and not outside: the dialog puts its contents together later than itself.
+                    LaunchedEffect(Unit) { focus.requestFocus() }
+                    Row(Modifier.horizontalScroll(rememberScrollState())) {
+                        for (option in TextFont.entries) {
+                            TextButton(onClick = { font = option }) {
+                                Text(
+                                    option.title,
+                                    color = if (font == option) Palette.rust else Palette.sand,
+                                    fontFamily = remember(option) { FontFamily(option.typeface(bold = false)) },
+                                    fontSize = 18.sp,
+                                )
+                            }
+                        }
+                    }
+                    ColorRow(color, enabled = true) { color = it }
+                    Row(Modifier.horizontalScroll(rememberScrollState())) {
+                        TextButton(enabled = font.hasBold, onClick = { bold = !bold }) {
+                            Text("Жирный", color = if (!font.hasBold) Color.Gray else if (bold) Palette.rust else Palette.sand)
+                        }
+                        TextButton(onClick = { plate = !plate }) { Text("Подложка", color = if (plate) Palette.rust else Palette.sand) }
+                        TextButton(onClick = { outlined = !outlined }) { Text("Обводка", color = if (outlined) Palette.rust else Palette.sand) }
+                    }
+                    if (outlined) {
+                        ColorRow(edge, enabled = true, purpose = "Обводка: ") { outlineColor = it }
+                        Setting("Толщина обводки", outline, 0.01f..0.2f, enabled = true) { outline = it }
+                    }
                 }
             }
         },
     )
+}
+
+/** The text as it will look on the photo. The grey shows both white and black letters. */
+@Composable
+private fun LabelPreview(label: LayerContent.Label) {
+    Canvas(Modifier.fillMaxWidth().height(96.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF6F7780))) {
+        val bounds = label.bounds()
+        val scale = minOf(size.width / bounds.width(), size.height / bounds.height(), 0.5f * density) * 0.95f
+        drawIntoCanvas { canvas ->
+            val native = canvas.nativeCanvas
+            val saved = native.save()
+            native.translate(size.width / 2, size.height / 2)
+            native.scale(scale, scale)
+            label.draw(native)
+            native.restoreToCount(saved)
+        }
+    }
 }
 
 @Composable

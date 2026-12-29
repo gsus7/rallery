@@ -4,6 +4,8 @@ import android.content.Context
 import android.media.MediaScannerConnection
 import android.os.Environment
 import com.winegrower.rallery.map.TripNames
+import com.winegrower.rallery.map.WorldMap
+import com.winegrower.rallery.map.townQueries
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -31,8 +33,15 @@ class MediaRepository(private val context: Context) {
         parseObject(NativeCore.ingestCatalog(payload)).optInt("changed")
     }
 
-    suspend fun list(kind: String, query: String = "", offset: Int = 0, limit: Int = Int.MAX_VALUE, hidden: Boolean = false) =
-        withContext(Dispatchers.IO) { parsePage(NativeCore.listItems(kind, query, offset, limit, hidden)) }
+    /** [towns] comes from [townsIn] for the same [query]. */
+    suspend fun list(kind: String, query: String = "", towns: String = "[]", offset: Int = 0, limit: Int = Int.MAX_VALUE, hidden: Boolean = false) =
+        withContext(Dispatchers.IO) { parsePage(NativeCore.listItems(kind, query, towns, offset, limit, hidden)) }
+
+    /** The towns that a search may mean, for [list]. */
+    suspend fun townsIn(query: String): String = withContext(Dispatchers.IO) {
+        // Without the map the search still works by name and date.
+        runCatching { townQueries(query) { WorldMap.get(context).named(it) } }.getOrDefault("[]")
+    }
 
     suspend fun folders(kind: String) = withContext(Dispatchers.IO) { parseFolders(NativeCore.folders(kind)) }
 

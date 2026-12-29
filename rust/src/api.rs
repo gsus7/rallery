@@ -1,6 +1,6 @@
 //! JSON-in/JSON-out API used by JNI. Every call returns a payload or `{"error":"..."}`.
 
-use crate::catalog::{self, item_json, Catalog, Details, MediaItem};
+use crate::catalog::{self, item_json, Catalog, Details, MediaItem, TownQuery};
 use crate::faces::{self, FaceDb};
 use crate::prefs::MusicPrefs;
 use crate::store::{self, Store};
@@ -158,11 +158,13 @@ pub fn ingest_catalog(payload: &str) -> ApiResult {
     }))
 }
 
-pub fn list_items(kind: &str, query: &str, offset: i32, limit: i32, include_hidden: bool) -> ApiResult {
+/// `towns` is a JSON list of [`TownQuery`].
+pub fn list_items(kind: &str, query: &str, towns: &str, offset: i32, limit: i32, include_hidden: bool) -> ApiResult {
     let guard = state_mut()?;
     let state = guard.as_ref().unwrap();
     let kind = if kind.is_empty() { None } else { Some(kind) };
-    let items = state.catalog.visible(kind, query, include_hidden);
+    let towns: Vec<TownQuery> = serde_json::from_str(towns).map_err(|e| e.to_string())?;
+    let items = state.catalog.visible(kind, query, &towns, include_hidden);
     Ok(Catalog::page(&items, offset.max(0) as usize, limit.max(0) as usize))
 }
 
@@ -683,7 +685,7 @@ mod tests {
         start(&dir);
         ingest_catalog(&scan(&dir, 1)).unwrap();
         assert_eq!(favorites("").unwrap()["total"], 1);
-        assert_eq!(list_items("image", "", 0, 50, false).unwrap()["total"], 1);
+        assert_eq!(list_items("image", "", "[]", 0, 50, false).unwrap()["total"], 1);
         // Everything vanishes for a while; the flag comes back with the file even after a restart.
         ingest_catalog(r#"{"items":[]}"#).unwrap();
         start(&dir);
@@ -693,7 +695,7 @@ mod tests {
         restore(r#"["image:1"]"#).unwrap();
         assert!(dir.join("1.jpg").exists());
         start(&dir);
-        assert_eq!(list_items("image", "", 0, 50, false).unwrap()["total"], 2);
+        assert_eq!(list_items("image", "", "[]", 0, 50, false).unwrap()["total"], 2);
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -857,7 +859,7 @@ mod tests {
         };
         time("first scan, 20k", &mut || drop(ingest_catalog(&payload).unwrap()));
         time("rescan, 20k", &mut || drop(ingest_catalog(&payload).unwrap()));
-        time("list, 20k", &mut || drop(run(|| list_items("image", "", 0, i32::MAX, false))));
+        time("list, 20k", &mut || drop(run(|| list_items("image", "", "[]", 0, i32::MAX, false))));
         time("favorite", &mut || drop(set_favorite(r#"["image:5"]"#, true).unwrap()));
         let batch = |from: usize, n: usize| {
             let faces: Vec<Value> = (from..from + n)

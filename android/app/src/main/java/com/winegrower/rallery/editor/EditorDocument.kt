@@ -10,7 +10,6 @@ import android.graphics.Path
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.RectF
-import android.graphics.Typeface
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
@@ -40,23 +39,43 @@ sealed interface LayerContent {
     /** Another image, centred on zero; [width] and [height] are those of its preview. */
     data class Picture(val path: String, val width: Int, val height: Int) : LayerContent
 
-    /** Lines of text centred on zero, optionally on a plate that keeps them readable over any photo. */
-    data class Label(val text: String, val color: Int, val bold: Boolean, val plate: Boolean) : LayerContent {
-        private val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).also {
-            it.textSize = TEXT_SIZE
-            it.color = color
-            it.typeface = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-        }
-        private val layout: StaticLayout = run {
+    /**
+     * Lines of text centred on zero, optionally with an outline around the letters or on a plate, which keep
+     * them readable over any photo. [outline] is its thickness in parts of the letter size, zero for none.
+     */
+    data class Label(
+        val text: String,
+        val color: Int,
+        val bold: Boolean,
+        val plate: Boolean,
+        val font: TextFont = TextFont.Plain,
+        val outline: Float = 0f,
+        val outlineColor: Int = Color.BLACK,
+    ) : LayerContent {
+        private val letters = layout(color)
+
+        // Lies under the letters, so only the outer half of the line is seen.
+        private val edges = if (outline > 0f) layout(outlineColor, outline * TEXT_SIZE * 2) else null
+
+        private fun layout(color: Int, line: Float = 0f): StaticLayout {
+            val paint = TextPaint(Paint.ANTI_ALIAS_FLAG)
+            paint.textSize = TEXT_SIZE
+            paint.color = color
+            paint.typeface = font.typeface(bold)
             val width = ceil(Layout.getDesiredWidth(text, paint)).toInt().coerceAtLeast(1)
-            StaticLayout.Builder.obtain(text, 0, text.length, paint, width)
+            if (line > 0f) {
+                paint.style = Paint.Style.STROKE
+                paint.strokeJoin = Paint.Join.ROUND
+                paint.strokeWidth = line
+            }
+            return StaticLayout.Builder.obtain(text, 0, text.length, paint, width)
                 .setAlignment(Layout.Alignment.ALIGN_CENTER)
                 .build()
         }
 
         fun bounds(): RectF {
-            val width = layout.width + TEXT_SIZE * 0.6f
-            val height = layout.height + TEXT_SIZE * 0.3f
+            val width = letters.width + TEXT_SIZE * (0.6f + outline * 2)
+            val height = letters.height + TEXT_SIZE * (0.3f + outline * 2)
             return RectF(-width / 2, -height / 2, width / 2, height / 2)
         }
 
@@ -66,8 +85,9 @@ sealed interface LayerContent {
                 val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = if (dark) 0xCC000000.toInt() else 0xCCFFFFFF.toInt() }
                 canvas.drawRoundRect(bounds(), TEXT_SIZE * 0.25f, TEXT_SIZE * 0.25f, fill)
             }
-            canvas.translate(-layout.width / 2f, -layout.height / 2f)
-            layout.draw(canvas)
+            canvas.translate(-letters.width / 2f, -letters.height / 2f)
+            edges?.draw(canvas)
+            letters.draw(canvas)
         }
     }
 

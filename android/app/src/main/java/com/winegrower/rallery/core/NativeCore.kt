@@ -8,7 +8,7 @@ object NativeCore {
 
     @JvmStatic external fun setup(dataDir: String): String
     @JvmStatic external fun ingestCatalog(payload: String): String
-    @JvmStatic external fun listItems(kind: String, query: String, offset: Int, limit: Int, includeHidden: Boolean): String
+    @JvmStatic external fun listItems(kind: String, query: String, townsJson: String, offset: Int, limit: Int, includeHidden: Boolean): String
     @JvmStatic external fun folders(kind: String): String
     @JvmStatic external fun folderItems(bucketPath: String, kind: String, offset: Int, limit: Int): String
     @JvmStatic external fun item(id: String): String
