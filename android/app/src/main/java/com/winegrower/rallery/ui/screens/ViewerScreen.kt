@@ -50,6 +50,7 @@ import androidx.media3.common.MediaItem as Media3Item
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import coil.imageLoader
+import com.winegrower.rallery.audio.PLAYBACK_AUDIO
 import com.winegrower.rallery.core.MediaItem
 import com.winegrower.rallery.core.thumbRequest
 import com.winegrower.rallery.ui.AppViewModel
@@ -176,7 +177,8 @@ fun VideoPane(source: String) {
     val context = LocalContext.current
     var position by rememberSaveable(source) { mutableLongStateOf(0L) }
     val player = remember(source) {
-        ExoPlayer.Builder(context).build().apply {
+        // Taking the audio focus pauses music that is already playing.
+        ExoPlayer.Builder(context).setAudioAttributes(PLAYBACK_AUDIO, true).build().apply {
             setMediaItem(Media3Item.fromUri(source))
             seekTo(position)
             prepare()

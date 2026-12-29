@@ -56,8 +56,11 @@ import com.winegrower.rallery.ui.screens.DocumentScreen
 import com.winegrower.rallery.ui.screens.EditorScreen
 import com.winegrower.rallery.ui.screens.EqualizerScreen
 import com.winegrower.rallery.ui.screens.GridScreen
+import com.winegrower.rallery.ui.screens.MapScreen
+import com.winegrower.rallery.ui.screens.MiniPlayer
 import com.winegrower.rallery.ui.screens.PeopleScreen
 import com.winegrower.rallery.ui.screens.PersonScreen
+import com.winegrower.rallery.ui.screens.PlayerScreen
 import com.winegrower.rallery.ui.screens.StoryPlayerScreen
 import com.winegrower.rallery.ui.screens.TrashScreen
 import com.winegrower.rallery.ui.screens.ViewerScreen
@@ -149,9 +152,18 @@ private fun Overlay(vm: AppViewModel, screen: Screen) {
         is Screen.Editor -> EditorScreen(vm, screen.item)
         is Screen.Person -> PersonScreen(vm, screen.person)
         Screen.People -> PeopleScreen(vm)
-        Screen.Hidden -> GridScreen(vm, "Скрытые", vm.hidden, showStories = false)
-        Screen.Favorites -> GridScreen(vm, "Избранное", vm.favorites, showStories = false)
+        Screen.Hidden -> GridScreen(vm, "Скрытые", vm.hidden, showStories = false, onBack = { vm.back() })
+        Screen.Favorites -> GridScreen(vm, "Избранное", vm.favorites, showStories = false, onBack = { vm.back() })
         Screen.Equalizer -> EqualizerScreen(vm)
+        Screen.Player -> PlayerScreen(vm)
+        Screen.Map -> MapScreen(vm)
+        is Screen.Place -> {
+            val items = remember(vm.photos, vm.videos, screen) {
+                val known = (vm.photos + vm.videos).associateBy { it.id }
+                screen.ids.mapNotNull(known::get)
+            }
+            GridScreen(vm, screen.title, items, showStories = false, onBack = { vm.back() })
+        }
         is Screen.Folder -> {
             val source = when (screen.kind) {
                 "image" -> vm.photos
@@ -160,7 +172,10 @@ private fun Overlay(vm: AppViewModel, screen: Screen) {
                 else -> vm.audio
             }
             val items = remember(source, screen.path) { source.filter { it.bucketPath == screen.path } }
-            GridScreen(vm, screen.name, items, showStories = false)
+            Column(Modifier.fillMaxSize()) {
+                Box(Modifier.weight(1f)) { GridScreen(vm, screen.name, items, showStories = false, onBack = { vm.back() }) }
+                if (screen.kind == "audio") MiniPlayer(vm, Modifier.navigationBarsPadding())
+            }
         }
         else -> {}
     }
@@ -170,12 +185,15 @@ private fun Overlay(vm: AppViewModel, screen: Screen) {
 private fun Tabs(vm: AppViewModel, saved: SaveableStateHolder) {
     Scaffold(
         bottomBar = {
-            NavigationBar {
-                NavigationBarItem(vm.tab == Screen.Photos, { vm.selectTab(Screen.Photos) }, { Icon(Icons.Filled.Image, null) }, label = { Text("Фото") })
-                NavigationBarItem(vm.tab == Screen.Videos, { vm.selectTab(Screen.Videos) }, { Icon(Icons.Filled.Movie, null) }, label = { Text("Видео") })
-                NavigationBarItem(vm.tab == Screen.Documents, { vm.selectTab(Screen.Documents) }, { Icon(Icons.Filled.Description, null) }, label = { Text("Документы", softWrap = false, overflow = TextOverflow.Visible) })
-                NavigationBarItem(vm.tab == Screen.Audio, { vm.selectTab(Screen.Audio) }, { Icon(Icons.Filled.AudioFile, null) }, label = { Text("Аудио") })
-                NavigationBarItem(vm.tab == Screen.Trash, { vm.selectTab(Screen.Trash) }, { Icon(Icons.Filled.Delete, null) }, label = { Text("Корзина") })
+            Column {
+                MiniPlayer(vm)
+                NavigationBar {
+                    NavigationBarItem(vm.tab == Screen.Photos, { vm.selectTab(Screen.Photos) }, { Icon(Icons.Filled.Image, null) }, label = { Text("Фото") })
+                    NavigationBarItem(vm.tab == Screen.Videos, { vm.selectTab(Screen.Videos) }, { Icon(Icons.Filled.Movie, null) }, label = { Text("Видео") })
+                    NavigationBarItem(vm.tab == Screen.Documents, { vm.selectTab(Screen.Documents) }, { Icon(Icons.Filled.Description, null) }, label = { Text("Документы", softWrap = false, overflow = TextOverflow.Visible) })
+                    NavigationBarItem(vm.tab == Screen.Audio, { vm.selectTab(Screen.Audio) }, { Icon(Icons.Filled.AudioFile, null) }, label = { Text("Аудио") })
+                    NavigationBarItem(vm.tab == Screen.Trash, { vm.selectTab(Screen.Trash) }, { Icon(Icons.Filled.Delete, null) }, label = { Text("Корзина") })
+                }
             }
         },
     ) { padding ->

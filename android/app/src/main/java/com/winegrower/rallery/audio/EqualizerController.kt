@@ -2,17 +2,23 @@ package com.winegrower.rallery.audio
 
 import android.content.Context
 import android.media.audiofx.Equalizer
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import org.json.JSONArray
 
 class EqualizerController(context: Context) {
     private val prefs = context.getSharedPreferences("rallery_eq", Context.MODE_PRIVATE)
     private var equalizer: Equalizer? = null
+    // The system effect cannot be observed; screens read this to redraw after a change.
+    private var revision by mutableIntStateOf(0)
 
     var enabled: Boolean
-        get() = prefs.getBoolean("enabled", false)
+        get() = revision >= 0 && prefs.getBoolean("enabled", false)
         set(value) {
             prefs.edit().putBoolean("enabled", value).apply()
             runCatching { equalizer?.enabled = value }
+            revision++
         }
 
     fun attach(sessionId: Int) {
@@ -33,7 +39,7 @@ class EqualizerController(context: Context) {
     }
 
     fun bands(): List<Band> {
-        val eq = equalizer ?: return emptyList()
+        val eq = equalizer.takeIf { revision >= 0 } ?: return emptyList()
         return runCatching {
             (0 until eq.numberOfBands).map { i ->
                 Band(
@@ -53,6 +59,7 @@ class EqualizerController(context: Context) {
         val arr = JSONArray()
         bands().forEach { arr.put(it.level) }
         prefs.edit().putString("bands", arr.toString()).apply()
+        revision++
     }
 
     fun presets(): List<String> {
@@ -66,13 +73,15 @@ class EqualizerController(context: Context) {
         val arr = JSONArray()
         bands().forEach { arr.put(it.level) }
         prefs.edit().putString("bands", arr.toString()).apply()
+        revision++
     }
 
-    fun supported(): Boolean = equalizer != null
+    fun supported(): Boolean = revision >= 0 && equalizer != null
 
     fun release() {
         runCatching { equalizer?.release() }
         equalizer = null
+        revision++
     }
 
     data class Band(val index: Int, val centerHz: Int, val level: Int, val min: Int, val max: Int)

@@ -29,11 +29,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -74,16 +76,18 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
+/** A screen opened over a tab passes [onBack]; without a [title] the caller draws the header itself. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun GridScreen(
     vm: AppViewModel,
-    title: String,
+    title: String?,
     items: List<MediaItem>,
     showStories: Boolean,
     documents: Boolean = false,
     selected: Set<String>? = null,
     onSelect: (String) -> Unit = {},
+    onBack: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     var search by remember { mutableStateOf(vm.query.isNotEmpty()) }
@@ -103,21 +107,27 @@ fun GridScreen(
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         if (picked.isNotEmpty()) {
             SelectionBar(vm, items, picked) { picked = emptySet() }
-        } else {
+        } else if (onBack != null) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") }
+                Text(title.orEmpty(), style = MaterialTheme.typography.headlineSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        } else if (title != null) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(title, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f).padding(start = 8.dp))
                 IconButton(onClick = {
                     search = !search
                     // A closed field must not keep filtering the library unnoticed.
                     if (!search && vm.query.isNotEmpty()) vm.search("")
-                }) { Icon(Icons.Filled.Search, null) }
-                IconButton(onClick = { vm.open(Screen.Favorites) }) { Icon(Icons.Filled.Favorite, null) }
-                IconButton(onClick = { vm.open(Screen.People) }) { Icon(Icons.Filled.People, null) }
-                IconButton(onClick = { vm.open(Screen.Hidden) }) { Icon(Icons.Filled.VisibilityOff, null) }
-                IconButton(onClick = { vm.startScan() }) { Icon(Icons.Filled.Refresh, null) }
+                }) { Icon(Icons.Filled.Search, "Поиск") }
+                if (showStories) IconButton(onClick = { vm.open(Screen.Map) }) { Icon(Icons.Filled.Map, "Карта") }
+                IconButton(onClick = { vm.open(Screen.Favorites) }) { Icon(Icons.Filled.Favorite, "Избранное") }
+                IconButton(onClick = { vm.open(Screen.People) }) { Icon(Icons.Filled.People, "Люди") }
+                IconButton(onClick = { vm.open(Screen.Hidden) }) { Icon(Icons.Filled.VisibilityOff, "Скрытые") }
+                IconButton(onClick = { vm.startScan() }) { Icon(Icons.Filled.Refresh, "Обновить") }
             }
         }
-        if (search) {
+        if (search && title != null && onBack == null) {
             OutlinedTextField(
                 value = vm.query,
                 onValueChange = { vm.search(it) },
@@ -177,7 +187,7 @@ fun GridScreen(
                                         onClick = {
                                             if (marked != null) toggle(item.id)
                                             else if (item.kind == "document") vm.open(Screen.Document(item))
-                                            else if (item.kind == "audio") vm.playAudio(item)
+                                            else if (item.kind == "audio") vm.music.play(item, items)
                                             else vm.open(Screen.Viewer(ids, ids.indexOf(item.id).coerceAtLeast(0)))
                                         },
                                         onLongClick = { toggle(item.id) },

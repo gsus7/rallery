@@ -119,7 +119,7 @@ fun PersonScreen(vm: AppViewModel, opened: PersonItem) {
         }
         GridScreen(
             vm,
-            person.name,
+            title = null,
             items,
             showStories = false,
             selected = selected,

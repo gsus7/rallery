@@ -1,14 +1,9 @@
 package com.winegrower.rallery.ui
 
 import android.app.Application
-import android.content.ComponentName
-import android.content.Context
-import android.content.Intent
-import android.content.ServiceConnection
 import android.database.ContentObserver
 import android.net.Uri
 import android.os.Handler
-import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
@@ -18,7 +13,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.winegrower.rallery.audio.AudioPlaybackService
+import com.winegrower.rallery.audio.MusicPlayer
 import com.winegrower.rallery.core.FolderItem
 import com.winegrower.rallery.core.MediaItem
 import com.winegrower.rallery.core.MediaRepository
@@ -61,6 +56,10 @@ sealed interface Screen {
     data class Editor(val item: MediaItem) : Screen
     data class Person(val person: PersonItem) : Screen
     data object Equalizer : Screen
+    data object Player : Screen
+    data object Map : Screen
+    /** Photos chosen on the map. */
+    data class Place(val title: String, val ids: List<String>) : Screen
 }
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
@@ -106,8 +105,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** The system seems to be hiding where photos were taken. */
     var placesHidden by mutableStateOf(false)
         private set
-    var nowPlaying by mutableStateOf<MediaItem?>(null)
-        private set
     var faceStatus by mutableStateOf("")
         private set
     private val messageQueue = Channel<String>(Channel.BUFFERED)
@@ -123,24 +120,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         override fun onChange(selfChange: Boolean) = onLibraryChanged()
     }
 
-    var audioService by mutableStateOf<AudioPlaybackService?>(null)
-        private set
+    val music = MusicPlayer(app) { notify("Не удалось прочитать трек") }
     private var faceJob: Job? = null
     private var detailsJob: Job? = null
-    private val connection = object : ServiceConnection {
-        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-            val bound = (service as AudioPlaybackService.LocalBinder).service()
-            audioService = bound
-            nowPlaying?.let { bound.play(it.path, it.name) }
-        }
-        override fun onServiceDisconnected(name: ComponentName?) {
-            audioService = null
-        }
-    }
 
     init {
         val ctx = getApplication<Application>()
-        ctx.bindService(Intent(ctx, AudioPlaybackService::class.java), connection, Context.BIND_AUTO_CREATE)
         ctx.contentResolver.registerContentObserver(Uri.parse("content://media/external"), true, libraryObserver)
         viewModelScope.launch {
             runCatching { repo.setup() }
@@ -155,6 +140,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun selectTab(screen: Screen) {
         stack = emptyList()
         tab = screen
+        // These tabs have no search field, so a leftover search would thin out their lists unnoticed.
+        if ((screen == Screen.Audio || screen == Screen.Trash) && query.isNotEmpty()) search("")
     }
 
     fun open(screen: Screen) {
@@ -341,15 +328,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Keeps working after the viewer is closed: a large photo takes a while to set. */
     fun setWallpaper(item: MediaItem) = act("Обои установлены", {}) { MediaActions.setWallpaper(getApplication(), item) }
 
-    fun playAudio(item: MediaItem) {
-        nowPlaying = item
-        val ctx = getApplication<Application>()
-        ctx.startForegroundService(
-            Intent(ctx, AudioPlaybackService::class.java).putExtra(AudioPlaybackService.EXTRA_TITLE, item.name),
-        )
-        audioService?.play(item.path, item.name)
-    }
-
     private fun startBackgroundWork() {
         readDetails()
         startFaceIndex()
@@ -424,7 +402,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         getApplication<Application>().contentResolver.unregisterContentObserver(libraryObserver)
         indexer.close()
-        runCatching { getApplication<Application>().unbindService(connection) }
+        music.close()
         super.onCleared()
     }
 }

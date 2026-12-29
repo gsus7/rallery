@@ -38,9 +38,8 @@ fun AudioScreen(vm: AppViewModel) {
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Аудио", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f).padding(start = 8.dp))
             Text(if (folders) "Папки" else "Треки", Modifier.clickable { folders = !folders }.padding(8.dp), color = Palette.sand)
-            IconButton(onClick = { vm.open(Screen.Equalizer) }) { Icon(Icons.Filled.Equalizer, null) }
+            IconButton(onClick = { vm.open(Screen.Equalizer) }) { Icon(Icons.Filled.Equalizer, "Эквалайзер") }
         }
-        vm.nowPlaying?.let { Text("Сейчас: ${it.name}", Modifier.padding(horizontal = 16.dp), color = Palette.sand) }
         vm.faceStatus.takeIf { it.isNotBlank() }?.let { Text(it, Modifier.padding(horizontal = 16.dp)) }
         if (folders) {
             LazyColumn {
@@ -62,7 +61,7 @@ fun AudioScreen(vm: AppViewModel) {
                 items(vm.audio, key = { it.id }) { track ->
                     var menu by remember { mutableStateOf(false) }
                     Row(
-                        Modifier.fillMaxWidth().clickable { vm.playAudio(track) }.padding(horizontal = 16.dp, vertical = 10.dp),
+                        Modifier.fillMaxWidth().clickable { vm.music.play(track, vm.audio) }.padding(horizontal = 16.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(Modifier.weight(1f)) {
@@ -90,7 +89,7 @@ fun AudioScreen(vm: AppViewModel) {
 
 @Composable
 fun EqualizerScreen(vm: AppViewModel) {
-    val eq = vm.audioService?.equalizer
+    val eq = vm.music.equalizer
     Column(Modifier.fillMaxSize().statusBarsPadding().padding(16.dp)) {
         Text("Эквалайзер", style = MaterialTheme.typography.headlineSmall)
         androidx.compose.material3.TextButton(onClick = { vm.back() }) { Text("Назад") }

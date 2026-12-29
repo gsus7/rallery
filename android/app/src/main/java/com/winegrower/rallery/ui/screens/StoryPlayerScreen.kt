@@ -1,23 +1,21 @@
 package com.winegrower.rallery.ui.screens
 
+import android.content.Context
+import android.net.Uri
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -25,95 +23,182 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.media3.common.MediaItem as Media3Item
+import androidx.core.graphics.drawable.toBitmap
+import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
-import coil.compose.AsyncImage
+import coil.imageLoader
+import coil.request.ImageRequest
+import coil.request.videoFrameMillis
+import coil.size.Scale
+import com.winegrower.rallery.audio.PLAYBACK_AUDIO
 import com.winegrower.rallery.core.MediaItem
 import com.winegrower.rallery.core.StoryItem
 import com.winegrower.rallery.ui.AppViewModel
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
 import java.io.File
+import androidx.media3.common.MediaItem as Media3Item
+
+private const val PHOTO_MS = 3500L
+private const val FADE_MS = 350
+
+/** A story page that is ready to be shown: a decoded photo or the first frame of a video. */
+private class Slide(val index: Int, val item: MediaItem, val image: ImageBitmap)
+
+/** Decodes the neighbours of the current page ahead of time. */
+private class SlideLoader(private val context: Context, private val scope: CoroutineScope, private val items: List<MediaItem>) {
+    private val loading = HashMap<Int, Deferred<ImageBitmap?>>()
+
+    suspend fun load(index: Int): Slide? {
+        val image = request(index).await() ?: return null
+        return Slide(index, items[index], image)
+    }
+
+    fun prepareAround(index: Int) {
+        val near = (index - 1..index + 2).filter { it in items.indices }
+        loading.keys.filter { it !in near }.forEach { loading.remove(it)?.cancel() }
+        near.forEach { request(it) }
+    }
+
+    private fun request(index: Int) = loading.getOrPut(index) {
+        scope.async {
+            val item = items[index]
+            val screen = context.resources.displayMetrics
+            val request = ImageRequest.Builder(context)
+                .data(File(item.path))
+                .size(screen.widthPixels, screen.heightPixels)
+                .scale(if (item.kind == "video") Scale.FIT else Scale.FILL)
+                .videoFrameMillis(0)
+                .build()
+            val drawable = context.imageLoader.execute(request).drawable
+            runCatching { drawable?.toBitmap()?.asImageBitmap() }.getOrNull()
+        }
+    }
+}
 
 @Composable
 fun StoryPlayerScreen(vm: AppViewModel, story: StoryItem) {
-    var items by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
-    var index by remember { mutableIntStateOf(0) }
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var items by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
+    var wanted by rememberSaveable { mutableIntStateOf(0) }
+    var shown by remember { mutableStateOf<Slide?>(null) }
+    // Stays underneath until the new page has fully appeared, so there is never a black gap.
+    var leaving by remember { mutableStateOf<Slide?>(null) }
+    var forward by remember { mutableStateOf(true) }
+    var paused by remember { mutableStateOf(false) }
+    var progress by remember { mutableFloatStateOf(0f) }
+
     LaunchedEffect(story.id) {
-        items = vm.repo.storyItems(story.itemIds)
+        items = vm.repo.storyItems(story.itemIds).filter { !it.trashed }
+        if (items.isEmpty()) vm.back()
     }
+    val loader = remember(items) { SlideLoader(context, scope, items) }
+
+    fun step(by: Int) {
+        forward = by > 0
+        val next = wanted + by
+        if (next > items.lastIndex) vm.back() else wanted = next.coerceAtLeast(0)
+    }
+
     val music = remember(story.musicPath) {
         story.musicPath?.let { path ->
-            ExoPlayer.Builder(context).build().apply {
-                setMediaItem(Media3Item.fromUri(path))
-                repeatMode = ExoPlayer.REPEAT_MODE_ALL
+            ExoPlayer.Builder(context).setAudioAttributes(PLAYBACK_AUDIO, true).build().apply {
+                setMediaItem(Media3Item.fromUri(Uri.fromFile(File(path))))
+                repeatMode = Player.REPEAT_MODE_ALL
                 prepare()
-                playWhenReady = true
             }
         }
+    }
+    var visible by remember { mutableStateOf(true) }
+    LifecycleStartEffect(Unit) {
+        visible = true
+        onStopOrDispose { visible = false }
     }
     DisposableEffect(music) { onDispose { music?.release() } }
+    LaunchedEffect(music, paused, visible) { music?.playWhenReady = !paused && visible }
 
-    val current = items.getOrNull(index)
-    LaunchedEffect(index, items) {
+    LaunchedEffect(wanted, items) {
         if (items.isEmpty()) return@LaunchedEffect
-        val duration = if (current?.kind == "video") (current.durationMs.coerceIn(2500, 8000)) else 3500L
-        delay(duration)
-        if (index < items.lastIndex) index++ else vm.back()
+        val slide = loader.load(wanted)
+        if (slide == null) {
+            // Unreadable file: go on in the same direction.
+            if (!forward && wanted == 0) forward = true
+            step(if (forward) 1 else -1)
+            return@LaunchedEffect
+        }
+        loader.prepareAround(wanted)
+        if (slide.index != shown?.index) {
+            leaving = shown
+            shown = slide
+        }
+        progress = 0f
+        val length = if (slide.item.kind == "video") slide.item.durationMs.coerceIn(2500, 15_000) else PHOTO_MS
+        var played = 0L
+        var last = withFrameMillis { it }
+        while (played < length) {
+            val now = withFrameMillis { it }
+            if (!paused && visible) played += now - last
+            last = now
+            progress = played / length.toFloat()
+        }
+        step(1)
     }
 
-    val zoom = rememberInfiniteTransition(label = "ken")
-    val scale by zoom.animateFloat(1f, 1.08f, infiniteRepeatable(tween(3500, easing = LinearEasing), RepeatMode.Restart), label = "z")
-
     Box(
-        Modifier.fillMaxSize().background(Color.Black).pointerInput(items, index) {
-            detectTapGestures { offset ->
-                if (offset.x < size.width / 3f) {
-                    if (index > 0) index--
-                } else {
-                    if (index < items.lastIndex) index++ else vm.back()
-                }
-            }
+        Modifier.fillMaxSize().background(Color.Black).pointerInput(items) {
+            detectTapGestures(
+                // Holding a finger stops the story, like everywhere else.
+                onPress = {
+                    paused = true
+                    tryAwaitRelease()
+                    paused = false
+                },
+                onLongPress = {},
+                onTap = { step(if (it.x < size.width / 3f) -1 else 1) },
+            )
         },
     ) {
-        if (current != null) {
-            if (current.kind == "video") {
-                val player = remember(current.path) {
-                    ExoPlayer.Builder(context).build().apply {
-                        setMediaItem(Media3Item.fromUri(current.path))
-                        volume = if (story.musicPath != null) 0f else 1f
-                        prepare()
-                        playWhenReady = true
-                    }
+        for (slide in listOfNotNull(leaving, shown)) {
+            key(slide.index) {
+                SlideView(slide, first = leaving == null, playing = slide === shown && !paused && visible, silent = music != null) {
+                    if (slide === shown) leaving = null
                 }
-                DisposableEffect(player) { onDispose { player.release() } }
-                AndroidView({ PlayerView(it).apply { this.player = player; useController = false } }, Modifier.fillMaxSize())
-            } else {
-                AsyncImage(File(current.path), current.name, Modifier.fillMaxSize().scale(scale), contentScale = ContentScale.Crop)
             }
         }
-        Column(Modifier.fillMaxWidth().statusBarsPadding().padding(8.dp)) {
+        Column(Modifier.fillMaxWidth().background(Color(0x55000000)).statusBarsPadding().padding(8.dp)) {
             Row(Modifier.fillMaxWidth()) {
-                items.forEachIndexed { i, _ ->
+                items.indices.forEach { i ->
                     LinearProgressIndicator(
-                        progress = { if (i < index) 1f else if (i == index) 0.6f else 0f },
-                        modifier = Modifier.weight(1f).padding(horizontal = 2.dp).height(3.dp),
+                        progress = { if (i < wanted) 1f else if (i == wanted) progress.coerceIn(0f, 1f) else 0f },
+                        modifier = Modifier.weight(1f).padding(horizontal = 1.dp).height(3.dp),
                         color = Color.White,
                         trackColor = Color.White.copy(alpha = 0.3f),
+                        gapSize = 0.dp,
+                        drawStopIndicator = {},
                     )
                 }
             }
@@ -123,4 +208,52 @@ fun StoryPlayerScreen(vm: AppViewModel, story: StoryItem) {
             }
         }
     }
+}
+
+/** Fades in over whatever is below; the very [first] page appears at once. */
+@Composable
+private fun SlideView(slide: Slide, first: Boolean, playing: Boolean, silent: Boolean, onAppeared: () -> Unit) {
+    val alpha = remember { Animatable(if (first) 1f else 0f) }
+    val zoom = remember { Animatable(1f) }
+    var appeared by remember { mutableStateOf(false) }
+    var started by remember { mutableStateOf(false) }
+    val video = slide.item.kind == "video"
+    LaunchedEffect(slide) {
+        alpha.animateTo(1f, tween(FADE_MS))
+        appeared = true
+        onAppeared()
+    }
+    if (!video) {
+        LaunchedEffect(Unit) { zoom.animateTo(1.08f, tween((PHOTO_MS + FADE_MS).toInt(), easing = LinearEasing)) }
+    }
+    // The player's surface cannot fade, so it starts underneath once the first frame has covered the screen.
+    if (video && appeared) StoryVideo(slide.item, playing, silent) { started = true }
+    if (!started) {
+        Box(Modifier.fillMaxSize().graphicsLayer { this.alpha = alpha.value }.background(Color.Black)) {
+            Image(
+                slide.image,
+                slide.item.name,
+                Modifier.fillMaxSize().graphicsLayer { scaleX = zoom.value; scaleY = zoom.value },
+                contentScale = if (video) ContentScale.Fit else ContentScale.Crop,
+            )
+        }
+    }
+}
+
+@Composable
+private fun StoryVideo(item: MediaItem, playing: Boolean, silent: Boolean, onFirstFrame: () -> Unit) {
+    val context = LocalContext.current
+    val player = remember(item.path) {
+        ExoPlayer.Builder(context).setAudioAttributes(PLAYBACK_AUDIO, !silent).build().apply {
+            setMediaItem(Media3Item.fromUri(Uri.fromFile(File(item.path))))
+            volume = if (silent) 0f else 1f
+            addListener(object : Player.Listener {
+                override fun onRenderedFirstFrame() = onFirstFrame()
+            })
+            prepare()
+        }
+    }
+    DisposableEffect(player) { onDispose { player.release() } }
+    LaunchedEffect(player, playing) { player.playWhenReady = playing }
+    AndroidView({ PlayerView(it).apply { this.player = player; useController = false } }, Modifier.fillMaxSize())
 }
