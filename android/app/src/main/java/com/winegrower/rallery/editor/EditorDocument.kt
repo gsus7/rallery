@@ -1,6 +1,7 @@
 package com.winegrower.rallery.editor
 
 import android.graphics.Bitmap
+import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorMatrixColorFilter
@@ -10,10 +11,13 @@ import android.graphics.Path
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.RectF
+import android.graphics.Shader
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
+import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -31,6 +35,14 @@ class BrushStroke(startX: Float, startY: Float, val width: Float, val color: Int
     }
 
     fun finish() = path.lineTo(lastX, lastY)
+}
+
+enum class ShapeKind(val hasInside: Boolean) { Arrow(false), Line(false), Frame(true), Oval(true) }
+
+enum class TextAlign(val title: String, val layout: Layout.Alignment) {
+    Center("по центру", Layout.Alignment.ALIGN_CENTER),
+    Left("по левому краю", Layout.Alignment.ALIGN_NORMAL),
+    Right("по правому краю", Layout.Alignment.ALIGN_OPPOSITE),
 }
 
 sealed interface LayerContent {
@@ -51,13 +63,22 @@ sealed interface LayerContent {
         val font: TextFont = TextFont.Plain,
         val outline: Float = 0f,
         val outlineColor: Int = Color.BLACK,
+        val shadow: Boolean = false,
+        val align: TextAlign = TextAlign.Center,
     ) : LayerContent {
         private val letters = layout(color)
 
         // Lies under the letters, so only the outer half of the line is seen.
         private val edges = if (outline > 0f) layout(outlineColor, outline * TEXT_SIZE * 2) else null
 
-        private fun layout(color: Int, line: Float = 0f): StaticLayout {
+        // All of it goes first, or the shadow of one line would fall on the line above.
+        private val shade = when {
+            !shadow -> null
+            outline > 0f -> layout(outlineColor, outline * TEXT_SIZE * 2, shaded = true)
+            else -> layout(color, shaded = true)
+        }
+
+        private fun layout(color: Int, line: Float = 0f, shaded: Boolean = false): StaticLayout {
             val paint = TextPaint(Paint.ANTI_ALIAS_FLAG)
             paint.textSize = TEXT_SIZE
             paint.color = color
@@ -68,8 +89,14 @@ sealed interface LayerContent {
                 paint.strokeJoin = Paint.Join.ROUND
                 paint.strokeWidth = line
             }
+            if (shaded) {
+                // Dark letters get a light glow: a dark shadow would only smear them.
+                val dark = Color.luminance(color) < 0.05f
+                val below = if (dark) 0f else TEXT_SIZE * 0.05f
+                paint.setShadowLayer(TEXT_SIZE * 0.1f, below, below, if (dark) 0xE6FFFFFF.toInt() else 0xCC000000.toInt())
+            }
             return StaticLayout.Builder.obtain(text, 0, text.length, paint, width)
-                .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                .setAlignment(align.layout)
                 .build()
         }
 
@@ -86,10 +113,64 @@ sealed interface LayerContent {
                 canvas.drawRoundRect(bounds(), TEXT_SIZE * 0.25f, TEXT_SIZE * 0.25f, fill)
             }
             canvas.translate(-letters.width / 2f, -letters.height / 2f)
+            shade?.draw(canvas)
             edges?.draw(canvas)
             letters.draw(canvas)
         }
     }
+
+    /** A line, an arrow or a frame from one corner to the opposite one, [dx] and [dy] away; its middle is at zero. */
+    data class Shape(
+        val kind: ShapeKind,
+        val dx: Float,
+        val dy: Float,
+        val line: Float,
+        val color: Int,
+        val filled: Boolean,
+    ) : LayerContent {
+        fun bounds(): RectF {
+            // A thin line gets some room around it, so that a finger can take it.
+            val room = if (kind == ShapeKind.Arrow || kind == ShapeKind.Line) line * 2 else if (filled) 0f else line / 2
+            val (width, height) = abs(dx) / 2 + room to abs(dy) / 2 + room
+            return RectF(-width, -height, width, height)
+        }
+
+        fun draw(canvas: Canvas) {
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+            paint.color = color
+            paint.strokeWidth = line
+            paint.strokeCap = Paint.Cap.ROUND
+            paint.style = if (filled) Paint.Style.FILL else Paint.Style.STROKE
+            val area = RectF(-abs(dx) / 2, -abs(dy) / 2, abs(dx) / 2, abs(dy) / 2)
+            when (kind) {
+                ShapeKind.Line -> canvas.drawLine(-dx / 2, -dy / 2, dx / 2, dy / 2, paint)
+                ShapeKind.Frame -> canvas.drawRect(area, paint)
+                ShapeKind.Oval -> canvas.drawOval(area, paint)
+                ShapeKind.Arrow -> {
+                    val length = hypot(dx, dy)
+                    if (length == 0f) return
+                    val head = minOf(line * 4, length)
+                    val (ux, uy) = dx / length to dy / length
+                    val (tipX, tipY) = dx / 2 to dy / 2
+                    val (baseX, baseY) = tipX - ux * head to tipY - uy * head
+                    if (length > head) canvas.drawLine(-tipX, -tipY, baseX + ux * head * 0.2f, baseY + uy * head * 0.2f, paint)
+                    paint.style = Paint.Style.FILL
+                    canvas.drawPath(
+                        Path().apply {
+                            moveTo(tipX, tipY)
+                            lineTo(baseX - uy * head / 2, baseY + ux * head / 2)
+                            lineTo(baseX + uy * head / 2, baseY - ux * head / 2)
+                            close()
+                        },
+                        paint,
+                    )
+                }
+            }
+        }
+    }
+
+    /** Hides what lies under it; its middle is at zero. */
+    data class Blur(val width: Float, val height: Float, val style: BlurStyle) : LayerContent
 
     private companion object {
         const val TEXT_SIZE = 100f
@@ -110,6 +191,8 @@ data class Layer(
         is LayerContent.Picture ->
             RectF(-content.width / 2f, -content.height / 2f, content.width / 2f, content.height / 2f)
         is LayerContent.Label -> content.bounds()
+        is LayerContent.Shape -> content.bounds()
+        is LayerContent.Blur -> RectF(-content.width / 2, -content.height / 2, content.width / 2, content.height / 2)
         is LayerContent.Drawing -> {
             var all: RectF? = null
             for (stroke in content.strokes) {
@@ -241,14 +324,20 @@ data class EditorDocument(
      * Draws in photo pixels; the caller sets up the canvas with [view]. The screen and the saved file
      * share this code, so they cannot differ.
      */
-    fun draw(canvas: Canvas, photo: Bitmap, picture: (Layer) -> Bitmap?) {
+    fun draw(canvas: Canvas, photo: Bitmap, blurs: BlurCache, picture: (Layer) -> Bitmap?) {
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         if (adjustments.recolors) paint.colorFilter = ColorMatrixColorFilter(adjustments.colorMatrix())
         canvas.drawBitmap(photo, null, RectF(0f, 0f, width.toFloat(), height.toFloat()), paint)
-        for (layer in layers) if (layer.visible && layer.opacity > 0f) drawLayer(canvas, layer, picture)
+        layers.forEachIndexed { at, layer ->
+            if (!layer.visible || layer.opacity <= 0f) return@forEachIndexed
+            val blurred = (layer.content as? LayerContent.Blur)?.let {
+                blurs.get(layer, it, copy(layers = layers.take(at)), photo, picture)
+            }
+            drawLayer(canvas, layer, blurred, picture)
+        }
     }
 
-    private fun drawLayer(canvas: Canvas, layer: Layer, picture: (Layer) -> Bitmap?) {
+    private fun drawLayer(canvas: Canvas, layer: Layer, blurred: Bitmap?, picture: (Layer) -> Bitmap?) {
         val alpha = (layer.opacity * 255).roundToInt()
         val restoreTo = canvas.save()
         canvas.concat(layer.matrix)
@@ -262,6 +351,25 @@ data class EditorDocument(
                 // As one piece: otherwise the plate would show through the letters.
                 if (alpha < 255) canvas.saveLayerAlpha(null, alpha)
                 content.draw(canvas)
+            }
+            is LayerContent.Shape -> {
+                if (alpha < 255) canvas.saveLayerAlpha(null, alpha)
+                content.draw(canvas)
+            }
+            is LayerContent.Blur -> if (blurred != null) {
+                val area = layer.bounds()!!
+                val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+                paint.isFilterBitmap = !content.style.mosaic
+                paint.alpha = alpha
+                paint.shader = BitmapShader(blurred, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
+                    setLocalMatrix(
+                        Matrix().apply {
+                            setScale(area.width() / blurred.width, area.height() / blurred.height)
+                            postTranslate(area.left, area.top)
+                        },
+                    )
+                }
+                if (content.style.oval) canvas.drawOval(area, paint) else canvas.drawRect(area, paint)
             }
             is LayerContent.Drawing -> {
                 // Apart from the photo: otherwise the eraser would wipe it, and crossing strokes would add up.

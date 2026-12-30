@@ -164,7 +164,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         session.saving = true
         viewModelScope.launch {
             try {
-                val saved = MediaEditor.saveDocument(File(session.item.path), session.item.taken, session.document)
+                val saved = MediaEditor.saveDocument(File(session.item.path), session.item.taken, session.document, session::picture)
                 repo.notifyMedia(listOf(saved.absolutePath))
                 notify("Сохранено: ${saved.name}")
                 if (editor === session) back()

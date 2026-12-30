@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.Matrix
 import android.graphics.RectF
@@ -91,8 +92,23 @@ object MediaEditor {
         turned.width().roundToInt() to turned.height().roundToInt()
     }
 
-    suspend fun saveDocument(original: File, taken: Long, document: EditorDocument): File =
-        saveFull(original, taken) { render(it, document) }
+    /** [preview] stands in for the image of a layer whose file is gone by now. */
+    suspend fun saveDocument(original: File, taken: Long, document: EditorDocument, preview: (Layer) -> Bitmap?): File =
+        saveFull(original, taken) { render(it, document, preview) }
+
+    /** The whole result in a small size. */
+    fun snapshot(photo: Bitmap, document: EditorDocument, maxSide: Int, preview: (Layer) -> Bitmap?): Bitmap {
+        val region = document.region()
+        val scale = minOf(1f, maxSide / max(region.width(), region.height()))
+        val width = (region.width() * scale).roundToInt().coerceAtLeast(1)
+        val height = (region.height() * scale).roundToInt().coerceAtLeast(1)
+        val result = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        result.eraseColor(Color.BLACK)
+        val canvas = Canvas(result)
+        canvas.concat(document.view(region, scale))
+        document.draw(canvas, photo, BlurCache(), preview)
+        return result
+    }
 
     /** Works on the original at full size; a very large one is halved if memory runs out. */
     private suspend fun saveFull(original: File, taken: Long, edit: (Bitmap) -> Bitmap): File = withContext(Dispatchers.IO) {
@@ -145,7 +161,7 @@ object MediaEditor {
         }
     }
 
-    private fun render(photo: Bitmap, document: EditorDocument): Bitmap {
+    private fun render(photo: Bitmap, document: EditorDocument, preview: (Layer) -> Bitmap?): Bitmap {
         val region = document.region()
         // Below one only when the photo had to be halved to fit into memory.
         val scale = photo.width / document.width.toFloat()
@@ -156,17 +172,21 @@ object MediaEditor {
         try {
             for (layer in document.layers) {
                 val picture = layer.content as? LayerContent.Picture ?: continue
-                if (layer.visible) pictures[layer.id] = decodePicture(picture.path, document.sizeInPhoto(layer, picture) * scale)
+                if (!layer.visible) continue
+                val full = decodePicture(picture.path, document.sizeInPhoto(layer, picture) * scale)
+                if (full != null) pictures[layer.id] = full
+                else checkNotNull(preview(layer)) { "Не удалось прочитать картинку на слое" }
             }
             val result = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { out = it }
             val canvas = Canvas(result)
             val view = document.view(region, scale)
+            val blurs = BlurCache()
             // In bands: a layer that needs its own buffer then takes a strip of memory, not a second photo.
             for (top in 0 until height step BAND_PX) {
                 val saved = canvas.save()
                 canvas.clipRect(0, top, width, minOf(top + BAND_PX, height))
                 canvas.concat(view)
-                document.draw(canvas, photo) { layer -> pictures[layer.id] }
+                document.draw(canvas, photo, blurs) { layer -> pictures[layer.id] ?: preview(layer) }
                 canvas.restoreToCount(saved)
             }
             return result
@@ -179,13 +199,13 @@ object MediaEditor {
     }
 
     /** Reads an image so that it is still sharp when its longest side takes [side] pixels. */
-    private fun decodePicture(path: String, side: Float): Bitmap {
+    private fun decodePicture(path: String, side: Float): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(path, bounds)
         val longest = max(bounds.outWidth, bounds.outHeight)
         var sample = 1
         while (longest / (sample * 2) >= side || longest / sample > MAX_PICTURE_PX) sample *= 2
-        return checkNotNull(decode(path, sample)) { "Не удалось прочитать картинку на слое" }
+        return decode(path, sample)
     }
 
     private fun write(original: File, taken: Long, bitmap: Bitmap): File {

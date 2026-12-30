@@ -60,14 +60,14 @@ fun EditorCanvas(session: EditorSession, mode: EditorMode, modifier: Modifier) {
 /** Paints the document through [view], which maps photo pixels to the screen, inside [frame]. */
 fun DrawScope.drawDocument(session: EditorSession, view: Matrix, frame: Rect) {
     val photo = session.photo ?: return
-    session.strokeVersion
+    session.blurs.version = session.strokeVersion
     clipRect(frame.left, frame.top, frame.right, frame.bottom) {
         drawRect(Color.Black)
         drawIntoCanvas { canvas ->
             val native = canvas.nativeCanvas
             val saved = native.save()
             native.concat(view)
-            session.document.draw(native, photo, session::picture)
+            session.document.draw(native, photo, session.blurs, session::picture)
             native.restoreToCount(saved)
         }
     }
@@ -145,7 +145,7 @@ private suspend fun PointerInputScope.brushGestures(session: EditorSession) = aw
     if (session.saving) return@awaitEachGesture
     down.consume()
     val view = session.document.onScreen(space, session.zoom.within(session.document, space))
-    val stroke = session.startStroke(view, down.position.x, down.position.y, session.brush.widthDp.dp.toPx())
+    val stroke = session.startDrawing(view, down.position.x, down.position.y, session.brush.widthDp.dp.toPx())
     var zooming = false
     var length = 0f
     try {

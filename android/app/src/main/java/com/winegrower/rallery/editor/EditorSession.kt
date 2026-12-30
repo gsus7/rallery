@@ -3,16 +3,40 @@ package com.winegrower.rallery.editor
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Matrix
+import android.graphics.RectF
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.winegrower.rallery.core.MediaItem
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlin.math.abs
+import kotlin.math.hypot
 
 /** [x] and [y] move the middle of the photo, in screen pixels. */
 data class Zoom(val scale: Float = 1f, val x: Float = 0f, val y: Float = 0f)
 
-data class Brush(val color: Int = Color.RED, val widthDp: Float = 8f, val erase: Boolean = false)
+enum class DrawTool(val title: String, val shape: ShapeKind? = null) {
+    Brush("Кисть"),
+    Eraser("Ластик"),
+    Blur("Размытие"),
+    Arrow("Стрелка", ShapeKind.Arrow),
+    Frame("Рамка", ShapeKind.Frame),
+    Oval("Овал", ShapeKind.Oval),
+    Line("Линия", ShapeKind.Line),
+}
+
+/** [filled] is for frames and ovals, [blur] for blurring. */
+data class Brush(
+    val tool: DrawTool = DrawTool.Brush,
+    val color: Int = Color.RED,
+    val widthDp: Float = 8f,
+    val filled: Boolean = false,
+    val blur: BlurStyle = BlurStyle(),
+) {
+    val erase get() = tool == DrawTool.Eraser
+}
 
 /** An open photo with its undo history. Kept by the view model, so turning the phone loses nothing. */
 class EditorSession(val item: MediaItem) {
@@ -38,6 +62,9 @@ class EditorSession(val item: MediaItem) {
     private var openEdit: Any? = null
     private var nextId = 1L
     private val pictures = HashMap<String, Bitmap>()
+
+    /** For the screen only: saving works on another thread. */
+    val blurs = BlurCache()
 
     val canUndo get() = past.isNotEmpty()
     val canRedo get() = future.isNotEmpty()
@@ -91,11 +118,18 @@ class EditorSession(val item: MediaItem) {
         if (version.layer(selected) == null) selected = null
     }
 
-    suspend fun addPicture(path: String) {
+    /** The present look of the photo, to pick colours from. */
+    suspend fun snapshot(): Bitmap? {
+        val photo = photo ?: return null
+        val document = document
+        return withContext(Dispatchers.Default) { MediaEditor.snapshot(photo, document, 1024, ::picture) }
+    }
+
+    suspend fun addPicture(path: String, kind: String = "Картинка") {
         val bitmap = checkNotNull(pictures[path] ?: MediaEditor.load(path, PICTURE_PX)) { "Не удалось открыть картинку" }
         pictures[path] = bitmap
         val content = LayerContent.Picture(path, bitmap.width, bitmap.height)
-        addLayer("Картинка", content) { it.placeInMiddle(bitmap.width.toFloat(), bitmap.height.toFloat()) }
+        addLayer(kind, content) { it.placeInMiddle(bitmap.width.toFloat(), bitmap.height.toFloat()) }
     }
 
     /** Adds a text layer, or changes the text of layer [id] in place. */
@@ -123,28 +157,22 @@ class EditorSession(val item: MediaItem) {
         if (selected == id) selected = null
     }
 
-    /**
-     * Starts a stroke at a point of the screen, where [view] maps the photo to the screen. Draws on the
-     * selected drawing or on a new one. Returns null if there is nothing to erase.
-     */
-    fun startStroke(view: Matrix, x: Float, y: Float, width: Float): LiveStroke? {
-        fun drawable(layer: Layer?) = layer?.takeIf { it.visible && it.content is LayerContent.Drawing }
-        var target = drawable(document.layer(selected))
-        if (target == null && brush.erase) target = document.layers.lastOrNull { drawable(it) != null }
-        if (target == null && brush.erase) return null
+    /** Hides every area, given in photo pixels, in one step. */
+    fun addBlurs(areas: List<RectF>) {
+        val style = brush.blur.copy(oval = true)
+        val layers = areas.map { area ->
+            val id = nextId++
+            Layer(id, "Размытие $id", LayerContent.Blur(area.width(), area.height(), style), Matrix().apply { setTranslate(area.centerX(), area.centerY()) })
+        }
+        // Under everything else: only the photo itself was searched, and frames or text around a face stay whole.
+        edit { it.copy(layers = layers + it.layers) }
+    }
+
+    /** Remembers the present state; the result brings it back as if nothing had happened since. */
+    private fun rollback(): () -> Unit {
         val before = listOf(past, future)
         val (oldDocument, oldSelected) = document to selected
-        val isNew = target == null
-        val layer = target ?: nextId++.let { Layer(it, "Рисунок $it", LayerContent.Drawing(emptyList())) }
-        selected = layer.id
-        val toLayer = Matrix()
-        if (!Matrix(view).apply { preConcat(layer.matrix) }.invert(toLayer)) return null
-        val at = floatArrayOf(x, y).also(toLayer::mapPoints)
-        val stroke = BrushStroke(at[0], at[1], toLayer.mapRadius(width), brush.color, brush.erase)
-        val content = layer.content as LayerContent.Drawing
-        val drawn = layer.copy(content = LayerContent.Drawing(content.strokes + stroke))
-        edit { doc -> if (isNew) doc.copy(layers = doc.layers + drawn) else doc.withLayer(layer.id) { drawn } }
-        return LiveStroke(stroke, toLayer) {
+        return {
             document = oldDocument
             past = before[0]
             future = before[1]
@@ -152,18 +180,89 @@ class EditorSession(val item: MediaItem) {
         }
     }
 
-    /** [cancel] takes the stroke back as if it had never begun. */
-    inner class LiveStroke(private val stroke: BrushStroke, private val toLayer: Matrix, val cancel: () -> Unit) {
-        fun extend(x: Float, y: Float) {
-            val at = floatArrayOf(x, y).also(toLayer::mapPoints)
-            stroke.extend(at[0], at[1])
-            strokeVersion++
-        }
+    /**
+     * Starts to draw with the chosen tool at a point of the screen, where [view] maps the photo to the screen
+     * and [width] is the thickness of the line there. Returns null if there is nothing to erase.
+     */
+    fun startDrawing(view: Matrix, x: Float, y: Float, width: Float): Live? =
+        if (brush.tool.shape != null || brush.tool == DrawTool.Blur) startShape(view, x, y, width) else startStroke(view, x, y, width)
 
-        fun finish() {
-            stroke.finish()
-            strokeVersion++
+    /** A new layer that stretches from the first point to the finger. It appears once the finger has moved. */
+    private fun startShape(view: Matrix, startX: Float, startY: Float, width: Float): Live? {
+        val back = Matrix()
+        if (!view.invert(back)) return null
+        val undoAll = rollback()
+        val base = document
+        val brush = brush
+        val id = nextId++
+        return object : Live {
+            private var shown = false
+
+            override fun extend(x: Float, y: Float) {
+                val (dx, dy) = x - startX to y - startY
+                if (!shown && hypot(dx, dy) < MIN_SHAPE_PX) return
+                val kind = brush.tool.shape
+                val content = if (kind != null) LayerContent.Shape(kind, dx, dy, width, brush.color, brush.filled && kind.hasInside)
+                else LayerContent.Blur(abs(dx).coerceAtLeast(1f), abs(dy).coerceAtLeast(1f), brush.blur)
+                // The layer is measured in pixels of the screen, so it is upright there however the photo is turned.
+                val matrix = Matrix().apply {
+                    setTranslate(startX + dx / 2, startY + dy / 2)
+                    postConcat(back)
+                }
+                edit(this) { base.copy(layers = base.layers + Layer(id, "${brush.tool.title} $id", content, matrix)) }
+                selected = id
+                shown = true
+            }
+
+            override fun finish() = seal()
+
+            override fun cancel() {
+                undoAll()
+                seal()
+            }
         }
+    }
+
+    /** Draws on the selected drawing or on a new one. */
+    private fun startStroke(view: Matrix, x: Float, y: Float, width: Float): Live? {
+        fun drawable(layer: Layer?) = layer?.takeIf { it.visible && it.content is LayerContent.Drawing }
+        var target = drawable(document.layer(selected))
+        if (target == null && brush.erase) target = document.layers.lastOrNull { drawable(it) != null }
+        if (target == null && brush.erase) return null
+        val undoAll = rollback()
+        val isNew = target == null
+        val layer = target ?: nextId++.let { Layer(it, "Рисунок $it", LayerContent.Drawing(emptyList())) }
+        val toLayer = Matrix()
+        if (!Matrix(view).apply { preConcat(layer.matrix) }.invert(toLayer)) return null
+        selected = layer.id
+        val at = floatArrayOf(x, y).also(toLayer::mapPoints)
+        val stroke = BrushStroke(at[0], at[1], toLayer.mapRadius(width), brush.color, brush.erase)
+        val content = layer.content as LayerContent.Drawing
+        val drawn = layer.copy(content = LayerContent.Drawing(content.strokes + stroke))
+        edit { doc -> if (isNew) doc.copy(layers = doc.layers + drawn) else doc.withLayer(layer.id) { drawn } }
+        return object : Live {
+            override fun extend(x: Float, y: Float) {
+                val to = floatArrayOf(x, y).also(toLayer::mapPoints)
+                stroke.extend(to[0], to[1])
+                strokeVersion++
+            }
+
+            override fun finish() {
+                stroke.finish()
+                strokeVersion++
+            }
+
+            override fun cancel() = undoAll()
+        }
+    }
+
+    /** Something being drawn right now. */
+    interface Live {
+        fun extend(x: Float, y: Float)
+        fun finish()
+
+        /** Takes it back as if it had never begun. */
+        fun cancel()
     }
 
     /** Applies a finger movement, given in screen pixels, to the selected layer. */
@@ -191,5 +290,6 @@ class EditorSession(val item: MediaItem) {
 
     private companion object {
         const val PICTURE_PX = 1536
+        const val MIN_SHAPE_PX = 16f
     }
 }
