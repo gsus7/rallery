@@ -37,11 +37,14 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.People
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -64,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.winegrower.rallery.core.MediaItem
 import com.winegrower.rallery.core.thumbRequest
+import com.winegrower.rallery.editor.CollageLayout
 import com.winegrower.rallery.ui.AppViewModel
 import com.winegrower.rallery.ui.FastScroller
 import com.winegrower.rallery.ui.MediaActions
@@ -228,6 +232,7 @@ private fun SelectionBar(vm: AppViewModel, items: List<MediaItem>, picked: Set<S
     val chosen = remember(items, picked) { items.filter { it.id in picked } }
     val favorite = chosen.any { !it.favorite }
     val hide = chosen.any { !it.hidden }
+    var menu by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = close) { Icon(Icons.Filled.Close, "Отменить выбор") }
         Text("${chosen.size}", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
@@ -239,10 +244,25 @@ private fun SelectionBar(vm: AppViewModel, items: List<MediaItem>, picked: Set<S
         IconButton(onClick = { vm.favorite(picked, favorite); close() }) {
             Icon(if (favorite) Icons.Filled.FavoriteBorder else Icons.Filled.Favorite, if (favorite) "В избранное" else "Убрать из избранного")
         }
-        IconButton(onClick = { vm.hide(picked, hide); close() }) {
-            Icon(if (hide) Icons.Filled.VisibilityOff else Icons.Filled.Visibility, if (hide) "Скрыть" else "Показать")
-        }
         IconButton(onClick = { vm.trash(picked); close() }) { Icon(Icons.Filled.Delete, "В корзину") }
+        // A narrow phone has no room for more icons.
+        Box {
+            IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "Ещё") }
+            DropdownMenu(menu, { menu = false }) {
+                if (chosen.all { it.kind == "image" }) {
+                    DropdownMenuItem({ Text("Сделать коллаж") }, {
+                        menu = false
+                        if (chosen.size in CollageLayout.MIN..CollageLayout.MAX) {
+                            vm.open(Screen.Collage(chosen))
+                            close()
+                        } else {
+                            vm.notify("Для коллажа выберите от ${CollageLayout.MIN} до ${CollageLayout.MAX} фото")
+                        }
+                    })
+                }
+                DropdownMenuItem({ Text(if (hide) "Скрыть" else "Показать") }, { menu = false; vm.hide(picked, hide); close() })
+            }
+        }
     }
 }
 

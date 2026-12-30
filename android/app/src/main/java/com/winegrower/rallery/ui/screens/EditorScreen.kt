@@ -78,6 +78,7 @@ import coil.compose.AsyncImage
 import com.winegrower.rallery.core.MediaItem
 import com.winegrower.rallery.core.thumbRequest
 import com.winegrower.rallery.editor.Adjustments
+import com.winegrower.rallery.editor.BackdropFill
 import com.winegrower.rallery.editor.BlurStyle
 import com.winegrower.rallery.editor.CropRatio
 import com.winegrower.rallery.editor.DrawTool
@@ -97,7 +98,7 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-private val TABS = listOf("adjust" to "Коррекция", "filter" to "Фильтры", "crop" to "Обрезка", "draw" to "Рисунок", "layers" to "Слои")
+private val TABS = listOf("adjust" to "Коррекция", "filter" to "Фильтры", "crop" to "Обрезка", "backdrop" to "Фон", "draw" to "Рисунок", "layers" to "Слои")
 
 @Composable
 fun EditorScreen(vm: AppViewModel, item: MediaItem) {
@@ -109,10 +110,11 @@ private fun PhotoEditor(vm: AppViewModel, session: EditorSession) {
     val scope = rememberCoroutineScope()
     var leaving by remember { mutableStateOf(false) }
     var picking by rememberSaveable { mutableStateOf(false) }
+    var pickingBackdrop by rememberSaveable { mutableStateOf(false) }
     var sticking by rememberSaveable { mutableStateOf(false) }
     // The layer whose text is being changed, or NEW_LABEL.
     var labelled by rememberSaveable { mutableStateOf<Long?>(null) }
-    val busy = session.saving
+    val busy = session.saving || session.finding
     LaunchedEffect(session) { session.load() }
     fun close() {
         if (session.canUndo) leaving = true else vm.back()
@@ -133,6 +135,17 @@ private fun PhotoEditor(vm: AppViewModel, session: EditorSession) {
         PicturePicker(vm, onClose = { picking = false }) { picking = false; add(it.path, "Картинка") }
         return
     }
+    if (pickingBackdrop) {
+        PicturePicker(vm, onClose = { pickingBackdrop = false }) {
+            pickingBackdrop = false
+            vm.setBackdrop(session) { session.backdropPicture(it.path) }
+        }
+        return
+    }
+    if (session.correcting) {
+        CutOutScreen(vm, session.cutOut, onClose = { session.endCorrecting(false) }) { session.endCorrecting(true) }
+        return
+    }
     if (sticking) {
         StickerPicker(vm, onClose = { sticking = false }) { sticking = false; add(it.path, "Стикер") }
         return
@@ -145,7 +158,7 @@ private fun PhotoEditor(vm: AppViewModel, session: EditorSession) {
             Tool(Icons.AutoMirrored.Filled.Undo, "Отменить", !busy && session.canUndo, session::undo)
             Tool(Icons.AutoMirrored.Filled.Redo, "Вернуть", !busy && session.canRedo, session::redo)
             TextButton(enabled = !busy && session.canUndo, onClick = { vm.saveEdit(session) }) {
-                Text(if (busy) "Сохраняю…" else "Сохранить")
+                Text(if (session.saving) "Сохраняю…" else "Сохранить")
             }
         }
         if (session.photo == null) {
@@ -160,13 +173,13 @@ private fun PhotoEditor(vm: AppViewModel, session: EditorSession) {
                     EditorPane(session, Modifier.weight(1f).fillMaxHeight().padding(12.dp))
                     Column(Modifier.width(360.dp).fillMaxHeight().verticalScroll(rememberScrollState())) {
                         EditorTabs(session, !busy)
-                        EditorControls(vm, session, !busy, onPick = { picking = true }, onStick = { sticking = true }, onLabel = { labelled = it })
+                        EditorControls(vm, session, !busy, onPick = { picking = true }, onPickBackdrop = { pickingBackdrop = true }, onStick = { sticking = true }, onLabel = { labelled = it })
                     }
                 }
             } else {
                 Column(Modifier.fillMaxSize()) {
                     EditorPane(session, Modifier.weight(1f).fillMaxWidth().padding(12.dp))
-                    EditorControls(vm, session, !busy, onPick = { picking = true }, onStick = { sticking = true }, onLabel = { labelled = it })
+                    EditorControls(vm, session, !busy, onPick = { picking = true }, onPickBackdrop = { pickingBackdrop = true }, onStick = { sticking = true }, onLabel = { labelled = it })
                     EditorTabs(session, !busy)
                 }
             }
@@ -193,6 +206,10 @@ private fun PhotoEditor(vm: AppViewModel, session: EditorSession) {
 @Composable
 private fun EditorPane(session: EditorSession, modifier: Modifier) = when (session.tab) {
     "crop" -> CropPane(session, modifier)
+    "backdrop" -> Box(modifier, contentAlignment = Alignment.Center) {
+        EditorCanvas(session, EditorMode.Backdrop, Modifier.fillMaxSize())
+        if (session.finding) CircularProgressIndicator()
+    }
     "draw" -> EditorCanvas(session, EditorMode.Draw, modifier)
     "layers" -> EditorCanvas(session, EditorMode.Layers, modifier)
     else -> EditorCanvas(session, EditorMode.View, modifier)
@@ -204,11 +221,13 @@ private fun EditorControls(
     session: EditorSession,
     enabled: Boolean,
     onPick: () -> Unit,
+    onPickBackdrop: () -> Unit,
     onStick: () -> Unit,
     onLabel: (Long) -> Unit,
 ) = when (session.tab) {
     "crop" -> CropControls(session, enabled)
     "filter" -> FilterControls(session, enabled)
+    "backdrop" -> BackdropControls(vm, session, enabled, onPickBackdrop)
     "draw" -> DrawControls(vm, session, enabled)
     "layers" -> LayerControls(session, enabled, onPick, onStick, onLabel)
     else -> AdjustControls(session, enabled)
@@ -335,6 +354,44 @@ private fun AdjustControls(session: EditorSession, enabled: Boolean) {
     }
 }
 
+/** What is seen behind the person or thing in the photo. */
+@Composable
+private fun BackdropControls(vm: AppViewModel, session: EditorSession, enabled: Boolean, onPick: () -> Unit) {
+    val fill = session.document.backdrop?.fill
+    Column(Modifier.padding(horizontal = 12.dp)) {
+        Row(Modifier.horizontalScroll(rememberScrollState())) {
+            Choice("Свой", fill == null, enabled) { vm.setBackdrop(session) { null } }
+            Choice("Размыть", fill is BackdropFill.Blurred, enabled) {
+                if (fill !is BackdropFill.Blurred) vm.setBackdrop(session) { BackdropFill.Blurred() }
+            }
+            Choice("Цвет", fill is BackdropFill.Plain, enabled) {
+                if (fill !is BackdropFill.Plain) vm.setBackdrop(session) { BackdropFill.Plain(android.graphics.Color.WHITE) }
+            }
+            Choice("Картинка", fill is BackdropFill.Picture, enabled, onPick)
+        }
+        when (fill) {
+            is BackdropFill.Blurred -> Setting("Сила", fill.strength, 0f..1f, enabled, session::seal) { value ->
+                session.changeBackdrop { BackdropFill.Blurred(value) }
+            }
+            is BackdropFill.Plain -> ColorRow(session::snapshot, fill.color, enabled) { color ->
+                session.seal()
+                session.changeBackdrop { BackdropFill.Plain(color) }
+                session.seal()
+            }
+            else -> Text(
+                when {
+                    session.finding -> "Ищу, кто или что на фото…"
+                    fill == null -> "Человек или предмет останется, а фон за ним изменится."
+                    else -> "Фон можно двигать пальцем и приближать двумя."
+                },
+                Modifier.padding(12.dp),
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        if (fill != null) TextButton(enabled = enabled, onClick = session::correct) { Text("Поправить край") }
+    }
+}
+
 /** Every filter is shown on the photo itself, with the other colour settings applied. */
 @Composable
 private fun FilterControls(session: EditorSession, enabled: Boolean) {
@@ -375,7 +432,7 @@ private fun FilterControls(session: EditorSession, enabled: Boolean) {
 }
 
 @Composable
-private fun Choice(title: String, chosen: Boolean, enabled: Boolean, onClick: () -> Unit) {
+internal fun Choice(title: String, chosen: Boolean, enabled: Boolean, onClick: () -> Unit) {
     TextButton(enabled = enabled, onClick = onClick) { Text(title, color = if (chosen) Palette.rust else Palette.sand) }
 }
 
@@ -391,7 +448,7 @@ private fun DrawControls(vm: AppViewModel, session: EditorSession, enabled: Bool
             BlurSettings(brush.blur, enabled) { session.brush = brush.copy(blur = it) }
             FacesButton(vm, session, enabled)
         } else {
-            if (tool != DrawTool.Eraser) ColorRow(session, brush.color, enabled) { session.brush = brush.copy(color = it) }
+            if (tool != DrawTool.Eraser) ColorRow(session::snapshot, brush.color, enabled) { session.brush = brush.copy(color = it) }
             Setting("Толщина", brush.widthDp, 1f..60f, enabled) { session.brush = brush.copy(widthDp = it) }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -476,7 +533,7 @@ private fun LayerControls(session: EditorSession, enabled: Boolean, onPick: () -
         }
         val content = selected?.content
         if (content is LayerContent.Shape) {
-            ColorRow(session, content.color, enabled) { color ->
+            ColorRow(session::snapshot, content.color, enabled) { color ->
                 session.edit { doc -> doc.withLayer(selected.id) { it.copy(content = content.copy(color = color)) } }
             }
         }

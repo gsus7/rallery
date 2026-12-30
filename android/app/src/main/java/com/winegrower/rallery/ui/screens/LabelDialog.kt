@@ -95,7 +95,7 @@ internal fun LabelDialog(session: EditorSession, old: LayerContent.Label?, onClo
                             }
                         }
                     }
-                    ColorRow(session, color, enabled = true) { color = it }
+                    ColorRow(session::snapshot, color, enabled = true) { color = it }
                     Row(Modifier.horizontalScroll(rememberScrollState())) {
                         val icon = when (align) {
                             TextAlign.Center -> Icons.Filled.FormatAlignCenter
@@ -114,7 +114,7 @@ internal fun LabelDialog(session: EditorSession, old: LayerContent.Label?, onClo
                         TextButton(onClick = { shadow = !shadow }) { Text("Тень", color = if (shadow) Palette.rust else Palette.sand) }
                     }
                     if (outlined) {
-                        ColorRow(session, edge, enabled = true, purpose = "Обводка: ") { outlineColor = it }
+                        ColorRow(session::snapshot, edge, enabled = true, purpose = "Обводка: ") { outlineColor = it }
                         Setting("Толщина обводки", outline, 0.01f..0.2f, enabled = true) { outline = it }
                     }
                 }

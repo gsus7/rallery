@@ -1,5 +1,6 @@
 package com.winegrower.rallery.editor
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Matrix
@@ -82,7 +83,7 @@ class EditorSession(val item: MediaItem) {
         photo = loaded
     }
 
-    fun picture(layer: Layer): Bitmap? = (layer.content as? LayerContent.Picture)?.let { pictures[it.path] }
+    fun picture(path: String): Bitmap? = pictures[path]
 
     /** Changes that share a [key] become one undo step until [seal] is called. */
     fun edit(key: Any? = null, change: (EditorDocument) -> EditorDocument) {
@@ -136,9 +137,76 @@ class EditorSession(val item: MediaItem) {
         return withContext(Dispatchers.Default) { MediaEditor.snapshot(photo, document, 1024, ::picture) }
     }
 
+    /** Finds the subject of the photo and lets the user correct it. */
+    val cutOut = CutOutSession(item)
+
+    /** The subject is being looked for. */
+    var finding by mutableStateOf(false)
+        private set
+
+    /** The user is showing by hand what stays in front of the background. */
+    var correcting by mutableStateOf(false)
+        private set
+    private var wanted: BackdropFill? = null
+
+    /** Survives turning the background off, so that it need not be corrected twice. */
+    private var lastMask: Bitmap? = null
+
+    /** Null brings the own background back. Returns false if the user has to show the subject first. */
+    suspend fun setBackdrop(context: Context, fill: BackdropFill?): Boolean {
+        if (fill == null) {
+            edit { it.copy(backdrop = null) }
+            return true
+        }
+        if (finding || saving) return true
+        var mask = document.backdrop?.mask ?: lastMask
+        if (mask == null) {
+            finding = true
+            try {
+                cutOut.load(context)
+            } finally {
+                finding = false
+            }
+            check(!cutOut.failed) { "Не удалось открыть фото" }
+            if (cutOut.empty) {
+                wanted = fill
+                correct()
+                return false
+            }
+            mask = cutOut.result()
+        }
+        lastMask = mask
+        edit { it.copy(backdrop = Backdrop(mask, fill)) }
+        return true
+    }
+
+    /** Slider moves and gestures: only the look of the background that is already there. */
+    fun changeBackdrop(change: (BackdropFill) -> BackdropFill) = edit("backdrop") { doc ->
+        doc.copy(backdrop = doc.backdrop?.let { it.copy(fill = change(it.fill)) })
+    }
+
+    suspend fun backdropPicture(path: String): BackdropFill = document.backdropPicture(path, openPicture(path))
+
+    fun correct() {
+        cutOut.start(document.backdrop?.mask ?: lastMask)
+        correcting = true
+    }
+
+    fun endCorrecting(apply: Boolean) {
+        val fill = document.backdrop?.fill ?: wanted
+        correcting = false
+        wanted = null
+        if (!apply || fill == null) return
+        val mask = cutOut.result()
+        lastMask = mask
+        edit { it.copy(backdrop = Backdrop(mask, fill)) }
+    }
+
+    private suspend fun openPicture(path: String): Bitmap =
+        checkNotNull(pictures[path] ?: MediaEditor.load(path, PICTURE_PX)) { "Не удалось открыть картинку" }.also { pictures[path] = it }
+
     suspend fun addPicture(path: String, kind: String = "Картинка") {
-        val bitmap = checkNotNull(pictures[path] ?: MediaEditor.load(path, PICTURE_PX)) { "Не удалось открыть картинку" }
-        pictures[path] = bitmap
+        val bitmap = openPicture(path)
         val content = LayerContent.Picture(path, bitmap.width, bitmap.height)
         addLayer(kind, content) { it.placeInMiddle(bitmap.width.toFloat(), bitmap.height.toFloat()) }
     }

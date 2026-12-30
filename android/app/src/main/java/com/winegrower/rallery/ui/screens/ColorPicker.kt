@@ -54,7 +54,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import com.winegrower.rallery.editor.EditorSession
 import com.winegrower.rallery.ui.theme.Palette
 
 private val READY_COLORS = listOf(
@@ -74,7 +73,7 @@ private val READY_COLORS = listOf(
 
 /** Ready colours, then any other: from the palette or from the photo. [purpose] tells two rows apart when read aloud. */
 @Composable
-internal fun ColorRow(session: EditorSession, chosen: Int?, enabled: Boolean, purpose: String = "", onPick: (Int) -> Unit) {
+internal fun ColorRow(snapshot: suspend () -> Bitmap?, chosen: Int?, enabled: Boolean, purpose: String = "", onPick: (Int) -> Unit) {
     // Not kept when the phone is turned: the controls are laid out anew there, and a dialog would come back later by itself.
     var palette by remember { mutableStateOf(false) }
     var dropper by remember { mutableStateOf(false) }
@@ -105,7 +104,7 @@ internal fun ColorRow(session: EditorSession, chosen: Int?, enabled: Boolean, pu
         for ((name, color) in READY_COLORS) Dot(name, color, chosen == color.toArgb()) { onPick(color.toArgb()) }
     }
     if (palette) PaletteDialog(chosen ?: Color.Red.toArgb(), { palette = false }) { onPick(it); palette = false }
-    if (dropper) DropperDialog(session, { dropper = false }) { onPick(it); dropper = false }
+    if (dropper) DropperDialog(snapshot, { dropper = false }) { onPick(it); dropper = false }
 }
 
 /** Reports every place the finger touches, in parts of the size. */
@@ -176,8 +175,8 @@ private fun PaletteDialog(start: Int, onClose: () -> Unit, onPick: (Int) -> Unit
 
 /** Takes the colour under the finger from the photo as it looks now. */
 @Composable
-private fun DropperDialog(session: EditorSession, onClose: () -> Unit, onPick: (Int) -> Unit) {
-    val picture by produceState<Bitmap?>(null, session) { value = session.snapshot() }
+private fun DropperDialog(snapshot: suspend () -> Bitmap?, onClose: () -> Unit, onPick: (Int) -> Unit) {
+    val picture by produceState<Bitmap?>(null) { value = snapshot() }
     var at by remember { mutableStateOf<Offset?>(null) }
     val color = picture?.let { image ->
         at?.let { image.getPixel((it.x * image.width).toInt().coerceAtMost(image.width - 1), (it.y * image.height).toInt().coerceAtMost(image.height - 1)) }

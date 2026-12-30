@@ -206,6 +206,32 @@ data class Layer(
     }
 }
 
+/** What is seen behind the subject of the photo. */
+sealed interface BackdropFill {
+    /** The photo's own background out of focus; [strength] goes from 0 to 1. */
+    data class Blurred(val strength: Float = 0.5f) : BackdropFill
+
+    data class Plain(val color: Int) : BackdropFill
+
+    /**
+     * Another image over the whole photo. [upright] turns it the way the photo was turned when it was chosen;
+     * its zero is the middle of the photo. [width] and [height] are those of its preview.
+     */
+    data class Picture(
+        val path: String,
+        val width: Int,
+        val height: Int,
+        val upright: Matrix,
+        val frame: Area,
+        val framing: Framing = Framing(),
+    ) : BackdropFill {
+        fun place(): Area = framing.place(width.toFloat(), height.toFloat(), frame)
+    }
+}
+
+/** [mask] is opaque where the photo stays; it covers the whole photo and never changes. */
+data class Backdrop(val mask: Bitmap, val fill: BackdropFill)
+
 /** Fixed shape of the crop frame: [value] is its width divided by its height. */
 data class CropRatio(val name: String, val value: Float)
 
@@ -220,6 +246,7 @@ data class EditorDocument(
     val crop: RectF = RectF(0f, 0f, 1f, 1f),
     val ratio: CropRatio? = null,
     val layers: List<Layer> = emptyList(),
+    val backdrop: Backdrop? = null,
 ) {
     /** The turned photo with nothing cut off, in pixels. */
     fun box(): RectF {
@@ -324,10 +351,11 @@ data class EditorDocument(
      * Draws in photo pixels; the caller sets up the canvas with [view]. The screen and the saved file
      * share this code, so they cannot differ.
      */
-    fun draw(canvas: Canvas, photo: Bitmap, blurs: BlurCache, picture: (Layer) -> Bitmap?) {
+    fun draw(canvas: Canvas, photo: Bitmap, blurs: BlurCache, picture: (String) -> Bitmap?) {
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         if (adjustments.recolors) paint.colorFilter = ColorMatrixColorFilter(adjustments.colorMatrix())
         canvas.drawBitmap(photo, null, RectF(0f, 0f, width.toFloat(), height.toFloat()), paint)
+        if (backdrop != null) drawBackdrop(canvas, photo, backdrop, paint, blurs, picture)
         layers.forEachIndexed { at, layer ->
             if (!layer.visible || layer.opacity <= 0f) return@forEachIndexed
             val blurred = (layer.content as? LayerContent.Blur)?.let {
@@ -337,12 +365,43 @@ data class EditorDocument(
         }
     }
 
-    private fun drawLayer(canvas: Canvas, layer: Layer, blurred: Bitmap?, picture: (Layer) -> Bitmap?) {
+    /** Goes over the photo with a hole for the subject: cutting out the subject itself fails on a canvas in memory. */
+    private fun drawBackdrop(
+        canvas: Canvas,
+        photo: Bitmap,
+        backdrop: Backdrop,
+        recolored: Paint,
+        blurs: BlurCache,
+        picture: (String) -> Bitmap?,
+    ) {
+        val area = RectF(0f, 0f, width.toFloat(), height.toFloat())
+        val fill = backdrop.fill
+        val image = if (fill is BackdropFill.Picture) picture(fill.path) ?: return else null
+        val restoreTo = canvas.save()
+        canvas.clipRect(area)
+        canvas.saveLayer(area, null)
+        when (fill) {
+            is BackdropFill.Blurred -> canvas.drawBitmap(blurs.backdrop(photo, backdrop.mask, fill.strength), null, area, recolored)
+            is BackdropFill.Plain -> canvas.drawColor(fill.color)
+            is BackdropFill.Picture -> {
+                val place = fill.place()
+                canvas.save()
+                canvas.concat(fill.upright)
+                canvas.drawBitmap(image!!, null, RectF(place.left, place.top, place.right, place.bottom), recolored)
+                canvas.restore()
+            }
+        }
+        val hole = Paint(Paint.FILTER_BITMAP_FLAG).apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT) }
+        canvas.drawBitmap(backdrop.mask, null, area, hole)
+        canvas.restoreToCount(restoreTo)
+    }
+
+    private fun drawLayer(canvas: Canvas, layer: Layer, blurred: Bitmap?, picture: (String) -> Bitmap?) {
         val alpha = (layer.opacity * 255).roundToInt()
         val restoreTo = canvas.save()
         canvas.concat(layer.matrix)
         when (val content = layer.content) {
-            is LayerContent.Picture -> picture(layer)?.let {
+            is LayerContent.Picture -> picture(content.path)?.let {
                 val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
                 paint.alpha = alpha
                 canvas.drawBitmap(it, null, layer.bounds()!!, paint)
@@ -390,7 +449,27 @@ data class EditorDocument(
         canvas.restoreToCount(restoreTo)
     }
 
-    /** Longest side in saved pixels that [layer] takes, to read its image with enough detail. */
-    fun sizeInPhoto(layer: Layer, picture: LayerContent.Picture): Float =
-        layer.matrix.mapRadius(max(picture.width, picture.height).toFloat())
+    /** The images it is made of, each with the longest side in photo pixels that it takes. */
+    fun pictures(): Map<String, Float> {
+        val sizes = HashMap<String, Float>()
+        fun use(path: String, side: Float) = sizes.merge(path, side, ::maxOf)
+        (backdrop?.fill as? BackdropFill.Picture)?.let { fill -> fill.place().let { use(fill.path, max(it.width, it.height)) } }
+        for (layer in layers) {
+            val picture = layer.content as? LayerContent.Picture ?: continue
+            if (layer.visible) use(picture.path, layer.matrix.mapRadius(max(picture.width, picture.height).toFloat()))
+        }
+        return sizes
+    }
+
+    /** An image behind the subject, upright and covering the photo as it is turned now. */
+    fun backdropPicture(path: String, picture: Bitmap): BackdropFill.Picture {
+        val quarters = (adjustments.rotate / 90).roundToInt()
+        val upright = Matrix().apply {
+            if (adjustments.flip) postScale(-1f, 1f)
+            postRotate(-90f * quarters)
+            postTranslate(width / 2f, height / 2f)
+        }
+        val (w, h) = if (quarters % 2 == 0) width / 2f to height / 2f else height / 2f to width / 2f
+        return BackdropFill.Picture(path, picture.width, picture.height, upright, Area(-w, -h, w, h))
+    }
 }

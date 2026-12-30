@@ -67,6 +67,21 @@ class CutOutSession(val item: MediaItem) {
         return find(context)
     }
 
+    /** Goes on from an earlier [result], or from nothing. */
+    fun start(from: Bitmap?) {
+        val mask = mask ?: return
+        past = emptyList()
+        zoom = Zoom()
+        if (from == null) write(ByteArray(mask.rowBytes * mask.height)) else {
+            mask.eraseColor(Color.TRANSPARENT)
+            Canvas(mask).drawBitmap(from, 0f, 0f, null)
+            changed()
+        }
+    }
+
+    /** What is cut out now, as a copy that no longer changes. */
+    fun result(): Bitmap = mask!!.copy(Bitmap.Config.ALPHA_8, false)
+
     suspend fun find(context: Context): Boolean = change { photo -> ObjectFinder.find(context, photo) }
 
     /** Adds what [hint] points at. */

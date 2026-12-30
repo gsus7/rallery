@@ -8,6 +8,7 @@ import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.RectF
 import android.net.Uri
+import android.os.Environment
 import androidx.exifinterface.media.ExifInterface
 import androidx.media3.common.MediaItem
 import androidx.media3.transformer.EditedMediaItem
@@ -18,6 +19,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.math.abs
@@ -38,6 +42,7 @@ object MediaEditor {
     private const val PREVIEW_PX = 2048
     private const val MAX_PICTURE_PX = 4096
     private const val BAND_PX = 512
+    private const val COLLAGE_PX = 3200
 
     /** A copy small enough to draw on every slider move. */
     suspend fun preview(path: String): Bitmap? = load(path, PREVIEW_PX)
@@ -62,12 +67,12 @@ object MediaEditor {
         turned.width().roundToInt() to turned.height().roundToInt()
     }
 
-    /** [preview] stands in for the image of a layer whose file is gone by now. */
-    suspend fun saveDocument(original: File, taken: Long, document: EditorDocument, preview: (Layer) -> Bitmap?): File =
+    /** [preview] stands in for an image whose file is gone by now. */
+    suspend fun saveDocument(original: File, taken: Long, document: EditorDocument, preview: (String) -> Bitmap?): File =
         saveFull(original, taken) { render(it, document, preview) }
 
     /** The whole result in a small size. */
-    fun snapshot(photo: Bitmap, document: EditorDocument, maxSide: Int, preview: (Layer) -> Bitmap?): Bitmap {
+    fun snapshot(photo: Bitmap, document: EditorDocument, maxSide: Int, preview: (String) -> Bitmap?): Bitmap {
         val region = document.region()
         val scale = minOf(1f, maxSide / max(region.width(), region.height()))
         val width = (region.width() * scale).roundToInt().coerceAtLeast(1)
@@ -131,21 +136,19 @@ object MediaEditor {
         }
     }
 
-    private fun render(photo: Bitmap, document: EditorDocument, preview: (Layer) -> Bitmap?): Bitmap {
+    private fun render(photo: Bitmap, document: EditorDocument, preview: (String) -> Bitmap?): Bitmap {
         val region = document.region()
         // Below one only when the photo had to be halved to fit into memory.
         val scale = photo.width / document.width.toFloat()
         val width = (region.width() * scale).roundToInt().coerceAtLeast(1)
         val height = (region.height() * scale).roundToInt().coerceAtLeast(1)
         var out: Bitmap? = null
-        val pictures = HashMap<Long, Bitmap>()
+        val pictures = HashMap<String, Bitmap>()
         try {
-            for (layer in document.layers) {
-                val picture = layer.content as? LayerContent.Picture ?: continue
-                if (!layer.visible) continue
-                val full = decodePicture(picture.path, document.sizeInPhoto(layer, picture) * scale)
-                if (full != null) pictures[layer.id] = full
-                else checkNotNull(preview(layer)) { "Не удалось прочитать картинку на слое" }
+            for ((path, side) in document.pictures()) {
+                val full = decodePicture(path, side * scale)
+                if (full != null) pictures[path] = full
+                else checkNotNull(preview(path)) { "Не удалось прочитать добавленную картинку" }
             }
             val result = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { out = it }
             val canvas = Canvas(result)
@@ -156,7 +159,7 @@ object MediaEditor {
                 val saved = canvas.save()
                 canvas.clipRect(0, top, width, minOf(top + BAND_PX, height))
                 canvas.concat(view)
-                document.draw(canvas, photo, blurs) { layer -> pictures[layer.id] ?: preview(layer) }
+                document.draw(canvas, photo, blurs) { path -> pictures[path] ?: preview(path) }
                 canvas.restoreToCount(saved)
             }
             return result
@@ -165,6 +168,40 @@ object MediaEditor {
             throw e
         } finally {
             pictures.values.forEach { it.recycle() }
+        }
+    }
+
+    /** The collage in a small size. */
+    suspend fun snapshot(collage: Collage, maxSide: Int, picture: (Shot) -> Bitmap?): Bitmap = withContext(Dispatchers.Default) {
+        val ratio = collage.ratio.value
+        val result = Bitmap.createBitmap((maxSide * minOf(1f, ratio)).roundToInt(), (maxSide / max(1f, ratio)).roundToInt(), Bitmap.Config.ARGB_8888)
+        collage.draw(Canvas(result), result.width.toFloat(), result.height.toFloat()) { shot, _ -> picture(shot) }
+        result
+    }
+
+    /** Reads the originals one by one, so nine of them need no more memory than one. */
+    suspend fun saveCollage(collage: Collage, preview: (Shot) -> Bitmap?): File = withContext(Dispatchers.IO) {
+        val ratio = collage.ratio.value
+        val width = (COLLAGE_PX * minOf(1f, ratio)).roundToInt()
+        val height = (COLLAGE_PX / max(1f, ratio)).roundToInt()
+        val result = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        var last: Bitmap? = null
+        try {
+            collage.draw(Canvas(result), width.toFloat(), height.toFloat()) { shot, side ->
+                last?.recycle()
+                val full = decodePicture(shot.path, side)
+                last = full
+                full ?: checkNotNull(preview(shot)) { "Не удалось прочитать фото" }
+            }
+            val folder = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "Rallery")
+            check(folder.isDirectory || folder.mkdirs()) { "Не удалось создать папку для коллажей" }
+            val time = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+            publish(result, unique(folder, "collage_$time.jpg"))
+        } catch (e: OutOfMemoryError) {
+            throw IllegalStateException("Не хватает памяти для коллажа", e)
+        } finally {
+            last?.recycle()
+            result.recycle()
         }
     }
 
@@ -180,12 +217,16 @@ object MediaEditor {
 
     private fun write(original: File, taken: Long, bitmap: Bitmap): File {
         val dest = unique(original.parentFile ?: original, original.nameWithoutExtension + "_edit.jpg")
+        return publish(bitmap, dest) { CaptureInfo.copyPhoto(original, it, taken) }
+    }
+
+    private fun publish(bitmap: Bitmap, dest: File, finish: (File) -> Unit = {}): File {
         // Hidden until it is complete, so the gallery never shows half a photo.
         val draft = File(dest.parentFile, ".${dest.name}.tmp")
         try {
             val written = draft.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 92, it) }
             check(written) { "Не удалось сохранить фото" }
-            CaptureInfo.copyPhoto(original, draft, taken)
+            finish(draft)
             check(draft.renameTo(dest)) { "Не удалось сохранить фото" }
             return dest
         } catch (e: Throwable) {

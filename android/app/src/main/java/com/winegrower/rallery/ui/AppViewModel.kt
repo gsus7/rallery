@@ -23,6 +23,8 @@ import com.winegrower.rallery.core.StoryItem
 import com.winegrower.rallery.core.canReadPlace
 import com.winegrower.rallery.core.hasAllFilesAccess
 import com.winegrower.rallery.core.optStringOrEmpty
+import com.winegrower.rallery.editor.BackdropFill
+import com.winegrower.rallery.editor.CollageSession
 import com.winegrower.rallery.editor.CutOutSession
 import com.winegrower.rallery.editor.EditorSession
 import com.winegrower.rallery.editor.MediaEditor
@@ -58,6 +60,7 @@ sealed interface Screen {
     data class Document(val item: MediaItem) : Screen
     data class Editor(val item: MediaItem) : Screen
     data class CutOut(val item: MediaItem) : Screen
+    data class Collage(val items: List<MediaItem>) : Screen
     data class Person(val person: PersonItem) : Screen
     data object Equalizer : Screen
     data object Player : Screen
@@ -121,6 +124,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var foreground = false
     private var editor: EditorSession? = null
     private var cutOut: CutOutSession? = null
+    private var collage: Pair<Screen.Collage, CollageSession>? = null
     private var libraryDirty = false
     private val libraryObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
         override fun onChange(selfChange: Boolean) = onLibraryChanged()
@@ -158,6 +162,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (stack.isEmpty()) return false
         if (overlay is Screen.Editor) editor = null
         if (overlay is Screen.CutOut) cutOut = null
+        if (overlay is Screen.Collage) collage = null
         stack = stack.dropLast(1)
         return true
     }
@@ -167,6 +172,62 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun cutOutFor(item: MediaItem): CutOutSession =
         cutOut?.takeIf { it.item.path == item.path } ?: CutOutSession(item).also { cutOut = it }
+
+    /** [fill] may have to read an image first; null brings the own background back. */
+    fun setBackdrop(session: EditorSession, fill: suspend () -> BackdropFill?) {
+        viewModelScope.launch {
+            try {
+                if (!session.setBackdrop(getApplication(), fill())) notify("Обведите то, что должно остаться")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("AppViewModel", "Changing the background failed", e)
+                notify(e.message ?: "Не удалось изменить фон")
+            }
+        }
+    }
+
+    fun collageFor(screen: Screen.Collage): CollageSession =
+        collage?.takeIf { it.first === screen }?.second ?: CollageSession(screen.items).also { collage = screen to it }
+
+    fun loadCollage(session: CollageSession) {
+        viewModelScope.launch {
+            val lost = session.load()
+            if (lost > 0) notify("Не удалось открыть фото: $lost")
+        }
+    }
+
+    fun putIntoCollage(session: CollageSession, path: String, at: Int?) {
+        viewModelScope.launch {
+            try {
+                session.put(path, at)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                notify(e.message ?: "Не удалось открыть фото")
+            }
+        }
+    }
+
+    fun saveCollage(session: CollageSession) {
+        val made = session.collage ?: return
+        if (session.saving) return
+        session.saving = true
+        viewModelScope.launch {
+            try {
+                val saved = MediaEditor.saveCollage(made, session::picture)
+                repo.notifyMedia(listOf(saved.absolutePath))
+                notify("Сохранено: ${saved.name}")
+                if (collage?.second === session) back()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                notify(e.message ?: "Не удалось сохранить")
+            } finally {
+                session.saving = false
+            }
+        }
+    }
 
     /** Runs a step of cutting out; [nothing] is said if it returns false. */
     fun cutting(nothing: String, work: suspend () -> Boolean) {

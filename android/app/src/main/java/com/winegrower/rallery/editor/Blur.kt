@@ -3,6 +3,10 @@ package com.winegrower.rallery.editor
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.Rect
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -20,14 +24,24 @@ class BlurCache {
         val matrix: Matrix,
         val adjustments: Adjustments,
         val below: List<Layer>,
+        val backdrop: Backdrop?,
         val version: Int,
     )
+
+    private var behind: Pair<Triple<Bitmap, Bitmap, Float>, Bitmap>? = null
+
+    /** The background of the photo out of focus. */
+    fun backdrop(photo: Bitmap, mask: Bitmap, strength: Float): Bitmap {
+        val key = Triple(photo, mask, strength)
+        behind?.let { (old, bitmap) -> if (old == key) return bitmap }
+        return blurBehind(photo, mask, strength).also { behind = key to it }
+    }
 
     private val made = HashMap<Long, Pair<Key, Bitmap>>()
 
     /** What lies under [layer], blurred. [document] holds only the layers below it. */
-    fun get(layer: Layer, area: LayerContent.Blur, document: EditorDocument, photo: Bitmap, picture: (Layer) -> Bitmap?): Bitmap? {
-        val key = Key(photo, area, layer.matrix, document.adjustments, document.layers, version)
+    fun get(layer: Layer, area: LayerContent.Blur, document: EditorDocument, photo: Bitmap, picture: (String) -> Bitmap?): Bitmap? {
+        val key = Key(photo, area, layer.matrix, document.adjustments, document.layers, document.backdrop, version)
         made[layer.id]?.let { (old, bitmap) -> if (old == key) return bitmap }
         val toLayer = Matrix()
         if (!layer.matrix.invert(toLayer)) return null
@@ -66,6 +80,29 @@ private fun blur(area: LayerContent.Blur, drawUnder: (Canvas) -> Unit): Bitmap {
         return Bitmap.createBitmap(mosaic(pixels, width, height, columns, rows), columns, rows, Bitmap.Config.ARGB_8888)
     }
     smooth(pixels, width, height, (mix(0.02f, 0.16f, strength) * SIDE).roundToInt())
+    return Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
+}
+
+/** Blurs [photo] without what [mask] covers: otherwise the subject would glow into its surroundings. */
+private fun blurBehind(photo: Bitmap, mask: Bitmap, strength: Float): Bitmap {
+    // The square makes the weak end of the slider finer.
+    val spread = mix(0.004f, 0.06f, strength * strength)
+    val longest = max(photo.width, photo.height)
+    // The stronger the blur, the smaller a copy is enough.
+    val side = (4 / spread).coerceIn(SIDE.toFloat(), 720f).coerceAtMost(longest.toFloat())
+    val width = (photo.width * side / longest).roundToInt().coerceAtLeast(1)
+    val height = (photo.height * side / longest).roundToInt().coerceAtLeast(1)
+    val copy = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(copy)
+    val all = Rect(0, 0, width, height)
+    canvas.drawBitmap(photo, null, all, Paint(Paint.FILTER_BITMAP_FLAG))
+    canvas.drawBitmap(mask, null, all, Paint(Paint.FILTER_BITMAP_FLAG).apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT) })
+    val pixels = IntArray(width * height)
+    copy.getPixels(pixels, 0, width, 0, 0, width, height)
+    copy.recycle()
+    // Pixels on the edge already carry the colour of the subject.
+    for (at in pixels.indices) if (pixels[at] ushr 24 < 250) pixels[at] = 0
+    smooth(pixels, width, height, (spread * side).roundToInt().coerceAtLeast(1))
     return Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
 }
 

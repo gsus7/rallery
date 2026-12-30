@@ -26,13 +26,14 @@ import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
+import com.winegrower.rallery.editor.BackdropFill
 import com.winegrower.rallery.editor.EditorDocument
 import com.winegrower.rallery.editor.EditorSession
 import com.winegrower.rallery.editor.Layer
 import com.winegrower.rallery.editor.Zoom
 import com.winegrower.rallery.ui.theme.Palette
 
-enum class EditorMode { View, Draw, Layers }
+enum class EditorMode { View, Draw, Layers, Backdrop }
 
 /** The edited photo as it will be saved, with gestures for the brush or for moving layers. */
 @Composable
@@ -43,6 +44,7 @@ fun EditorCanvas(session: EditorSession, mode: EditorMode, modifier: Modifier) {
                 EditorMode.View -> viewGestures(session)
                 EditorMode.Draw -> brushGestures(session)
                 EditorMode.Layers -> layerGestures(session)
+                EditorMode.Backdrop -> backdropGestures(session)
             }
         },
     ) {
@@ -179,6 +181,38 @@ internal suspend fun PointerInputScope.drawGestures(onZoom: (PointerEvent) -> Un
         } while (event.changes.any { it.pressed })
     } finally {
         if (!zooming) stroke?.finish()
+    }
+}
+
+/** Moves the image behind the subject; without one, enlarges the photo. */
+private suspend fun PointerInputScope.backdropGestures(session: EditorSession) = awaitEachGesture {
+    awaitFirstDown()
+    try {
+        do {
+            val event = awaitPointerEvent()
+            val fill = session.document.backdrop?.fill as? BackdropFill.Picture
+            val centre = event.calculateCentroid(useCurrent = false)
+            if (fill == null) {
+                zoomBy(session, event)
+            } else if (centre.isSpecified && !session.saving) {
+                val back = Matrix()
+                val view = session.document.onScreen(space, session.zoom.within(session.document, space))
+                if (view.apply { preConcat(fill.upright) }.invert(back)) {
+                    val pan = event.calculatePan()
+                    val (focus, move) = floatArrayOf(centre.x, centre.y) to floatArrayOf(pan.x, pan.y)
+                    back.mapPoints(focus)
+                    back.mapVectors(move)
+                    val framing = fill.framing.moved(
+                        fill.width.toFloat(), fill.height.toFloat(), fill.frame,
+                        event.calculateZoom(), focus[0], focus[1], move[0], move[1],
+                    )
+                    session.changeBackdrop { fill.copy(framing = framing) }
+                }
+            }
+            event.changes.forEach { it.consume() }
+        } while (event.changes.any { it.pressed })
+    } finally {
+        session.seal()
     }
 }
 

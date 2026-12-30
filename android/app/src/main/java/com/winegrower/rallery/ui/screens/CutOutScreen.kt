@@ -70,15 +70,15 @@ import com.winegrower.rallery.ui.within
 
 private const val NOTHING_FOUND = "Предмет не найден. Обведите его пальцем"
 
-/** Cuts a person or an object out of a photo and keeps it as a sticker. */
+/** Cuts a person or an object out of a photo. It is kept as a sticker, unless the caller takes it with [onDone]. */
 @Composable
-fun CutOutScreen(vm: AppViewModel, session: CutOutSession) {
+fun CutOutScreen(vm: AppViewModel, session: CutOutSession, onClose: () -> Unit = { vm.back() }, onDone: (() -> Unit)? = null) {
     val context = LocalContext.current
     var finishing by rememberSaveable { mutableStateOf(false) }
     var leaving by remember { mutableStateOf(false) }
     val ready = session.photo != null && !session.busy
     fun close() {
-        if (session.canUndo) leaving = true else vm.back()
+        if (session.canUndo) leaving = true else onClose()
     }
     // Runs with the view model: turning the phone must not stop the search half way.
     LaunchedEffect(session) { vm.cutting(NOTHING_FOUND) { session.load(context.applicationContext) } }
@@ -89,7 +89,7 @@ fun CutOutScreen(vm: AppViewModel, session: CutOutSession) {
             TextButton(onClick = ::close) { Text("Закрыть") }
             Box(Modifier.weight(1f))
             IconButton(enabled = ready && session.canUndo, onClick = session::undo) { Icon(Icons.AutoMirrored.Filled.Undo, "Отменить") }
-            TextButton(enabled = ready && !session.empty, onClick = { finishing = true }) { Text("Готово") }
+            TextButton(enabled = ready && !session.empty, onClick = onDone ?: { finishing = true }) { Text("Готово") }
         }
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             if (maxWidth > maxHeight) {
@@ -109,10 +109,10 @@ fun CutOutScreen(vm: AppViewModel, session: CutOutSession) {
     if (leaving) {
         AlertDialog(
             onDismissRequest = { leaving = false },
-            confirmButton = { TextButton(onClick = { leaving = false; vm.back() }) { Text("Выйти") } },
+            confirmButton = { TextButton(onClick = { leaving = false; onClose() }) { Text("Выйти") } },
             dismissButton = { TextButton(onClick = { leaving = false }) { Text("Остаться") } },
             title = { Text("Выйти без сохранения?") },
-            text = { Text("Вырезанное пропадёт. Само фото не изменится.") },
+            text = { Text(if (onDone == null) "Вырезанное пропадёт. Само фото не изменится." else "Поправки края пропадут.") },
         )
     }
 }
