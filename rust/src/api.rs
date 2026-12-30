@@ -6,6 +6,7 @@ use crate::prefs::MusicPrefs;
 use crate::similar::{self, Look};
 use crate::store::{self, Store};
 use crate::stories;
+use crate::words::Words;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs;
@@ -622,6 +623,58 @@ pub fn save_looks(payload: &str) -> ApiResult {
     Ok(json!({ "saved": ids.len() }))
 }
 
+/// Photos whose text was not read yet: screenshots first, as they mostly have some, then the newest.
+pub fn pending_words(limit: i32) -> ApiResult {
+    let guard = state_mut()?;
+    let mut items: Vec<&MediaItem> = guard
+        .as_ref()
+        .unwrap()
+        .catalog
+        .items
+        .iter()
+        .filter(|i| i.kind == "image" && !i.trashed && !i.hidden && !catalog::is_tiny(i))
+        .filter(|i| !i.words.as_ref().is_some_and(|w| w.mtime == i.mtime && w.size == i.size))
+        .collect();
+    let left = items.len();
+    items.sort_by_cached_key(|i| (!catalog::is_screenshot(i), std::cmp::Reverse(i.taken)));
+    items.truncate(limit.max(1) as usize);
+    let items: Vec<Value> =
+        items.iter().map(|i| json!({ "id": i.id, "path": i.path, "mtime": i.mtime, "size": i.size })).collect();
+    Ok(json!({ "items": items, "left": left }))
+}
+
+#[derive(serde::Deserialize)]
+struct ReadWords {
+    id: String,
+    mtime: i64,
+    size: u64,
+    text: String,
+}
+
+/// Stores the text of one photo and returns it as it was stored.
+pub fn save_words(payload: &str) -> ApiResult {
+    let ReadWords { id, mtime, size, text } = serde_json::from_str(payload).map_err(|e| format!("bad words: {e}"))?;
+    let words: Words = serde_json::from_value(json!({ "mtime": mtime, "size": size, "text": text })).map_err(|e| e.to_string())?;
+    let text = words.text.clone();
+    let mut guard = state_mut()?;
+    let state = guard.as_mut().unwrap();
+    let mut saved = false;
+    if let Some(item) = state.catalog.get_mut(&id).filter(|i| i.mtime == mtime && i.size == size) {
+        item.words = Some(words);
+        saved = true;
+        state.save_items(&[id])?;
+    }
+    Ok(json!({ "saved": saved, "text": text }))
+}
+
+/// The text of a photo; `known` is false if it was not read yet.
+pub fn words(id: &str) -> ApiResult {
+    let mut guard = state_mut()?;
+    let item = guard.as_mut().unwrap().catalog.get_mut(id).ok_or("Файл не найден")?;
+    let words = item.words.as_ref().filter(|w| w.mtime == item.mtime && w.size == item.size);
+    Ok(json!({ "known": words.is_some(), "text": words.map_or("", |w| w.text.as_str()), "path": item.path, "mtime": item.mtime, "size": item.size }))
+}
+
 pub fn similar() -> ApiResult {
     // Compared outside the lock: the lists on the screen must not wait for it.
     let items: Vec<MediaItem> = {
@@ -894,6 +947,40 @@ mod tests {
     }
 
     #[test]
+    fn text_in_photos_is_found() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp();
+        start(&dir);
+        let scan = |mtime: i64| {
+            let item = |n: i64, name: &str| json!({"id": format!("image:{n}"), "path": format!("/p/{name}"), "name": name, "kind": "image",
+                "taken": 1_680_700_000_000i64 + n, "mtime": mtime, "size": 5, "width": 1000, "height": 1000});
+            json!({"items": [item(1, "Screenshot_1.png"), item(2, "a.jpg"), item(3, "b.jpg")]}).to_string()
+        };
+        ingest_catalog(&scan(7)).unwrap();
+        let pending = pending_words(2).unwrap();
+        assert_eq!(pending["left"], 3);
+        assert_eq!((&pending["items"][0]["id"], &pending["items"][1]["id"]), (&json!("image:1"), &json!("image:3")));
+        let save = |n: i64, size: i64, text: &str| save_words(&json!({"id": format!("image:{n}"), "mtime": 7, "size": size, "text": text}).to_string()).unwrap();
+        assert_eq!(save(1, 5, "")["saved"], true);
+        assert_eq!(save(2, 5, "KACCOBЫЙ ЧЕK\nПятёрочка 2O0")["text"], "КАССОВЫЙ ЧЕК\nПятёрочка 200");
+        assert_eq!(save(3, 6, "чек")["saved"], false);
+        // Kept in the database and through a scan.
+        start(&dir);
+        ingest_catalog(&scan(7)).unwrap();
+        let find = |query: &str| list_items("image", query, "[]", 0, 10, false).unwrap()["total"].clone();
+        for (query, count) in [("кассовый чек", 1), ("пятерочка 200", 1), ("чек апрель 2023", 1), ("чек май", 0), ("ый", 0), ("молоко", 0)] {
+            assert_eq!(find(query), count, "{query}");
+        }
+        assert_eq!(words("image:1").unwrap()["known"], true);
+        assert_eq!(words("image:3").unwrap()["known"], false);
+        // A changed file has to be read again.
+        ingest_catalog(&scan(8)).unwrap();
+        assert_eq!(find("чек"), 0);
+        assert_eq!(pending_words(9).unwrap()["left"], 3);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn looks_are_kept_until_the_file_changes() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let dir = temp();
@@ -939,6 +1026,14 @@ mod tests {
         time("first scan, 20k", &mut || drop(ingest_catalog(&payload).unwrap()));
         time("rescan, 20k", &mut || drop(ingest_catalog(&payload).unwrap()));
         time("list, 20k", &mut || drop(run(|| list_items("image", "", "[]", 0, i32::MAX, false))));
+        {
+            let mut guard = state_mut().unwrap();
+            for (i, item) in guard.as_mut().unwrap().catalog.items.iter_mut().enumerate() {
+                let text = format!("Договор {i} ").repeat(80);
+                item.words = serde_json::from_value(json!({"mtime": item.mtime, "size": item.size, "text": text})).unwrap();
+            }
+        }
+        time("search in the text of 20k", &mut || drop(run(|| list_items("image", "договор 19999", "[]", 0, i32::MAX, false))));
         time("favorite", &mut || drop(set_favorite(r#"["image:5"]"#, true).unwrap()));
         let batch = |from: usize, n: usize| {
             let faces: Vec<Value> = (from..from + n)

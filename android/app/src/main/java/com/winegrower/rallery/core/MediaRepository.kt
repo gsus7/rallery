@@ -18,6 +18,7 @@ import java.io.File
 class MediaRepository(private val context: Context) {
     private val scanner = MediaScanner(context)
     private val tripNames = TripNames(context)
+    private val reader = TextReader(context)
     // A few files at a time, so thumbnails still get their share of the storage.
     private val detailReaders = Dispatchers.IO.limitedParallelism(3)
     val trashDir: String =
@@ -206,6 +207,33 @@ class MediaRepository(private val context: Context) {
         // Nothing could be stored: the files have changed, and only a new scan helps.
         return if (saved == 0) 0 else pending.optInt("left") - saved
     }
+
+    /** Reads the text in the next photo; returns how many are left. */
+    suspend fun readNextWords(): Int {
+        val pending = withContext(Dispatchers.IO) { parseObject(NativeCore.pendingWords(1)) }
+        val file = pending.getJSONArray("items").optJSONObject(0) ?: return 0
+        val saved = readWords(file.getString("id"), file).getBoolean("saved")
+        // The file has changed, and only a new scan helps.
+        return if (saved) pending.optInt("left") - 1 else 0
+    }
+
+    /** The text in a photo; it is read now if it was not before. */
+    suspend fun words(id: String): String {
+        val known = withContext(Dispatchers.IO) { parseObject(NativeCore.words(id)) }
+        return (if (known.getBoolean("known")) known else readWords(id, known)).getString("text")
+    }
+
+    private suspend fun readWords(id: String, file: JSONObject): JSONObject {
+        val payload = JSONObject()
+            .put("id", id)
+            .put("mtime", file.getLong("mtime"))
+            .put("size", file.getLong("size"))
+            .put("text", reader.read(file.getString("path")))
+        return withContext(Dispatchers.IO) { parseObject(NativeCore.saveWords(payload.toString())) }
+    }
+
+    /** Frees the memory of the reader until it is needed again. */
+    suspend fun closeReader() = reader.close()
 
     suspend fun similar() = withContext(Dispatchers.Default) { parseSimilar(NativeCore.similar()) }
 

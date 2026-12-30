@@ -10,9 +10,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -21,6 +25,7 @@ import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -42,7 +47,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.LifecycleStartEffect
@@ -84,6 +91,7 @@ fun ViewerScreen(vm: AppViewModel, screen: Screen.Viewer) {
     var menu by remember { mutableStateOf(false) }
     var info by remember { mutableStateOf(false) }
     var rename by remember { mutableStateOf(false) }
+    var words by remember { mutableStateOf<MediaItem?>(null) }
     var dest by remember { mutableStateOf<String?>(null) }
     val item = items[pager.currentPage.coerceAtMost(items.lastIndex)]
     val context = LocalContext.current
@@ -120,6 +128,7 @@ fun ViewerScreen(vm: AppViewModel, screen: Screen.Viewer) {
                             DropdownMenuItem({ Text("На карте") }, { menu = false; vm.open(Screen.Map(item)) })
                         }
                         if (item.kind == "image") {
+                            DropdownMenuItem({ Text("Текст на фото") }, { menu = false; words = item })
                             DropdownMenuItem({ Text("Вырезать стикер") }, { menu = false; vm.open(Screen.CutOut(item)) })
                             DropdownMenuItem({ Text("Использовать как обои") }, { menu = false; vm.setWallpaper(item) })
                             DropdownMenuItem({ Text("Фото контакта") }, { menu = false; MediaActions.setContactPhoto(context, item) })
@@ -165,6 +174,7 @@ fun ViewerScreen(vm: AppViewModel, screen: Screen.Viewer) {
         }
     }
 
+    words?.let { shown -> WordsDialog(vm, shown) { words = null } }
     if (info) InfoDialog(item) { info = false }
     if (rename) RenameDialog(item.name, { rename = false }) { vm.rename(item.id, it); rename = false }
     dest?.let { mode ->
@@ -199,6 +209,38 @@ fun VideoPane(source: String) {
         }
     }
     AndroidView(factory = { PlayerView(it) }, modifier = Modifier.fillMaxSize(), update = { it.player = player })
+}
+
+@Composable
+private fun WordsDialog(vm: AppViewModel, item: MediaItem, onClose: () -> Unit) {
+    val clipboard = LocalClipboardManager.current
+    // Null while it is being read.
+    var text by remember(item.id) { mutableStateOf<String?>(null) }
+    var failed by remember(item.id) { mutableStateOf(false) }
+    LaunchedEffect(item.id) {
+        val read = vm.wordsOf(item)
+        failed = read == null
+        text = read.orEmpty()
+    }
+    AlertDialog(
+        onDismissRequest = onClose,
+        confirmButton = {
+            if (!text.isNullOrEmpty()) TextButton(onClick = { clipboard.setText(AnnotatedString(text.orEmpty())); onClose() }) { Text("Копировать всё") }
+        },
+        dismissButton = { TextButton(onClick = onClose) { Text("Закрыть") } },
+        title = { Text("Текст на фото") },
+        text = {
+            when {
+                text == null -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    CircularProgressIndicator(Modifier.size(24.dp))
+                    Text("Читаю…")
+                }
+                failed -> Text("Не удалось прочитать")
+                text.isNullOrEmpty() -> Text("Текст не найден")
+                else -> SelectionContainer(Modifier.verticalScroll(rememberScrollState())) { Text(text.orEmpty()) }
+            }
+        },
+    )
 }
 
 @Composable

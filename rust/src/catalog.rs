@@ -2,6 +2,7 @@
 
 use crate::similar::Look;
 use crate::stories::distance_km;
+use crate::words::{self, Words};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -60,6 +61,8 @@ pub struct MediaItem {
     pub details: Option<Details>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub look: Option<Look>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub words: Option<Words>,
 }
 
 /// What was read from inside the file, valid while its `mtime` and `size` stay the same.
@@ -241,6 +244,7 @@ impl Catalog {
                     item.details =
                         prev.details.clone().filter(|d| d.mtime == item.mtime && d.size == item.size);
                     item.look = prev.look.clone().filter(|l| l.mtime == item.mtime && l.size == item.size);
+                    item.words = prev.words.clone().filter(|w| w.mtime == item.mtime && w.size == item.size);
                     item.apply_details();
                 }
             }
@@ -292,6 +296,7 @@ impl Catalog {
         include_hidden: bool,
     ) -> Vec<&'a MediaItem> {
         let q = query.trim().to_lowercase();
+        let words: Vec<(&str, String)> = q.split_whitespace().map(|word| (word, words::fold(word))).collect();
         let mut out: Vec<&MediaItem> = self
             .items
             .iter()
@@ -302,7 +307,7 @@ impl Catalog {
                 if q.is_empty() {
                     return true;
                 }
-                has_text(item, &q) || towns.iter().any(|t| t.matches(item))
+                has_text(item, &q) || shows_text(item, &words) || towns.iter().any(|t| t.matches(item))
             })
             .collect();
         out.sort_by(|a, b| b.taken.cmp(&a.taken).then(a.name.cmp(&b.name)));
@@ -460,6 +465,15 @@ fn has_text(item: &MediaItem, text: &str) -> bool {
         || item.bucket.to_lowercase().contains(text)
         || item.path.to_lowercase().contains(text)
         || date_label(item.taken).contains(text)
+}
+
+/// Whether the words, given as typed and folded, are in the picture itself. Some of them may tell its date
+/// or folder instead: "чек 2023".
+fn shows_text(item: &MediaItem, words: &[(&str, String)]) -> bool {
+    let Some(read) = &item.words else { return false };
+    // One or two letters turn up in almost any text.
+    words.iter().any(|(_, folded)| folded.chars().count() > 2 && read.contains(folded))
+        && words.iter().all(|(word, folded)| read.contains(folded) || has_text(item, word))
 }
 
 /// A search that names a town and maybe something else: "Сочи 2023".

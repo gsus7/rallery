@@ -3,8 +3,9 @@
 use crate::api;
 use crate::cutout;
 use crate::erase;
-use jni::objects::{JByteArray, JClass, JIntArray, JString};
-use jni::sys::{jboolean, jbyteArray, jint, jintArray, jlong, jstring};
+use crate::words;
+use jni::objects::{JByteArray, JClass, JFloatArray, JIntArray, JString};
+use jni::sys::{jboolean, jbyteArray, jfloatArray, jint, jintArray, jlong, jstring};
 use jni::JNIEnv;
 
 fn arg(env: &mut JNIEnv, value: &JString) -> String {
@@ -458,3 +459,57 @@ jni_str!(
     Java_com_winegrower_rallery_core_NativeCore_similar,
     api::similar()
 );
+
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_pendingWords<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    limit: jint,
+) -> jstring {
+    ret(&mut env, api::run(|| api::pending_words(limit)))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_saveWords<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    payload: JString<'l>,
+) -> jstring {
+    let payload = arg(&mut env, &payload);
+    ret(&mut env, api::run(|| api::save_words(&payload)))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_words<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    id: JString<'l>,
+) -> jstring {
+    let id = arg(&mut env, &id);
+    ret(&mut env, api::run(|| api::words(&id)))
+}
+
+/// Nine numbers for every line: x and y of its four corners, then its row.
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_textLines<'l>(
+    env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    map: JFloatArray<'l>,
+    width: jint,
+    height: jint,
+) -> jfloatArray {
+    let work = || {
+        let mut chances = vec![0f32; env.get_array_length(&map).ok()? as usize];
+        env.get_float_array_region(&map, 0, &mut chances).ok()?;
+        let found = words::lines(&chances, width.max(0) as usize, height.max(0) as usize);
+        let numbers: Vec<f32> =
+            found.iter().flat_map(|l| l.corners.iter().flat_map(|p| [p.0, p.1]).chain([l.row as f32])).collect();
+        let array = env.new_float_array(numbers.len() as jint).ok()?;
+        env.set_float_array_region(&array, 0, &numbers).ok()?;
+        Some(array)
+    };
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
+        Ok(Some(array)) => array.into_raw(),
+        _ => std::ptr::null_mut(),
+    }
+}

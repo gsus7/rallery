@@ -4,8 +4,10 @@ import android.app.Application
 import android.database.ContentObserver
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.BatteryManager
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import androidx.compose.runtime.getValue
@@ -34,6 +36,7 @@ import com.winegrower.rallery.faces.FaceIndexer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -42,6 +45,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
+import kotlinx.coroutines.withContext
 
 /** One opened overlay; [id] keys its saved UI state such as scroll position. */
 data class StackEntry(val id: Long, val screen: Screen)
@@ -118,6 +122,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Photos still to be looked at for [similar]. */
     var looksLeft by mutableIntStateOf(0)
         private set
+    /** Photos whose text is not searchable yet. */
+    var wordsLeft by mutableIntStateOf(0)
+        private set
     /** The system seems to be hiding where photos were taken. */
     var placesHidden by mutableStateOf(false)
         private set
@@ -142,6 +149,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var faceJob: Job? = null
     private var detailsJob: Job? = null
     private var similarJob: Job? = null
+    private var wordsJob: Job? = null
 
     init {
         val ctx = getApplication<Application>()
@@ -456,6 +464,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun startBackgroundWork() {
         readDetails()
         startFaceIndex()
+        readWords()
     }
 
     /** Looks inside the files for dates and places the system does not tell. Each file is read once. */
@@ -510,6 +519,52 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 notify(e.message ?: "Не удалось найти похожие фото")
             }
         }
+    }
+
+    /** Makes the text in photos searchable. This is heavy work: it comes last and gives way to everything else. */
+    private fun readWords() {
+        if (wordsJob?.isActive == true) return
+        wordsJob = viewModelScope.launch {
+            val power = getApplication<Application>().getSystemService(PowerManager::class.java)
+            val battery = getApplication<Application>().getSystemService(BatteryManager::class.java)
+            try {
+                detailsJob?.join()
+                faceJob?.join()
+                var shown = SystemClock.elapsedRealtime()
+                var unseen = false
+                do {
+                    while (!foreground || overlay.let { it != null && it !is Screen.Similar } || power.isPowerSaveMode) delay(500)
+                    val start = SystemClock.elapsedRealtime()
+                    wordsLeft = repo.readNextWords()
+                    unseen = true
+                    if (query.isNotEmpty() && SystemClock.elapsedRealtime() - shown > 5000) {
+                        refresh().join()
+                        shown = SystemClock.elapsedRealtime()
+                        unseen = false
+                    }
+                    // On battery it rests as long as it works, so that the phone stays cool.
+                    delay(if (battery.isCharging) 20 else SystemClock.elapsedRealtime() - start)
+                } while (wordsLeft > 0)
+                if (unseen && query.isNotEmpty()) refresh()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                wordsLeft = 0
+                Log.w("AppViewModel", "Reading text stopped", e)
+            } finally {
+                withContext(NonCancellable) { repo.closeReader() }
+            }
+        }
+    }
+
+    /** The text in a photo, or null if it could not be read. */
+    suspend fun wordsOf(item: MediaItem): String? = try {
+        repo.words(item.id)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w("AppViewModel", "Reading text failed", e)
+        null
     }
 
     private fun startFaceIndex() {

@@ -10,3 +10,4 @@ mod prefs;
 mod similar;
 mod store;
 mod stories;
+mod words;

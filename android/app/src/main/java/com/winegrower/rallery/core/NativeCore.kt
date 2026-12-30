@@ -47,5 +47,10 @@ object NativeCore {
     @JvmStatic external fun pendingLooks(limit: Int): String
     @JvmStatic external fun saveLooks(payload: String): String
     @JvmStatic external fun similar(): String
+    @JvmStatic external fun pendingWords(limit: Int): String
+    @JvmStatic external fun saveWords(payload: String): String
+    @JvmStatic external fun words(id: String): String
+    /** Not JSON: nine numbers for every line of text on the [map], or null. `rust/src/jni_android.rs` describes them. */
+    @JvmStatic external fun textLines(map: FloatArray, width: Int, height: Int): FloatArray?
     @JvmStatic external fun saveDetails(payload: String): String
 }

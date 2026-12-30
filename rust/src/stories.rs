@@ -308,6 +308,7 @@ mod tests {
             dated: false,
             details: None,
             look: None,
+            words: None,
         }
     }
 

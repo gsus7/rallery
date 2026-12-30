@@ -136,8 +136,16 @@ fun GridScreen(
                 value = vm.query,
                 onValueChange = { vm.search(it) },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-                placeholder = { Text(if (documents) "Имя, папка или дата" else "Имя, папка, дата или город") },
+                placeholder = { Text(if (documents) "Имя, папка или дата" else if (showStories) "Текст на фото, город, дата, имя" else "Имя, папка, дата или город") },
                 singleLine = true,
+            )
+        }
+        if (search && showStories && vm.wordsLeft > 0) {
+            Text(
+                "Текст на фото ещё читается, осталось: ${vm.wordsLeft}",
+                Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                color = Palette.sand,
+                style = MaterialTheme.typography.bodySmall,
             )
         }
         if (vm.scanning) Text(vm.scanMessage, modifier = Modifier.padding(horizontal = 16.dp), color = Palette.sand)
