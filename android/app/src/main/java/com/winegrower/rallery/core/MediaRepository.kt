@@ -181,6 +181,34 @@ class MediaRepository(private val context: Context) {
         return result.optInt("saved") to result.optInt("changed")
     }
 
+    /** Looks at up to [limit] photos for [similar]; returns how many are left. */
+    suspend fun readLooks(limit: Int): Int {
+        val pending = withContext(Dispatchers.IO) { parseObject(NativeCore.pendingLooks(limit)) }
+        val items = pending.getJSONArray("items")
+        if (items.length() == 0) return 0
+        val looks = coroutineScope {
+            List(items.length()) { i ->
+                async(detailReaders) {
+                    val file = items.getJSONObject(i)
+                    val look = readPhotoLook(file.getString("path"))
+                    JSONObject()
+                        .put("id", file.getString("id"))
+                        .put("mtime", file.getLong("mtime"))
+                        .put("size", file.getLong("size"))
+                        // An unreadable file is remembered as well, or it would be tried for ever.
+                        .put("hash", look?.hash.orEmpty())
+                        .put("tones", look?.tones.orEmpty())
+                        .put("sharp", look?.sharp ?: 0f)
+                }
+            }.awaitAll()
+        }
+        val saved = withContext(Dispatchers.IO) { parseObject(NativeCore.saveLooks(JSONArray(looks).toString())) }.optInt("saved")
+        // Nothing could be stored: the files have changed, and only a new scan helps.
+        return if (saved == 0) 0 else pending.optInt("left") - saved
+    }
+
+    suspend fun similar() = withContext(Dispatchers.Default) { parseSimilar(NativeCore.similar()) }
+
     fun notifyMedia(paths: List<String>) {
         if (paths.isNotEmpty()) {
             MediaScannerConnection.scanFile(context, paths.toTypedArray(), null, null)

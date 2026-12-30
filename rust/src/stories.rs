@@ -307,6 +307,7 @@ mod tests {
             missing_since: 0,
             dated: false,
             details: None,
+            look: None,
         }
     }
 

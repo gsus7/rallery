@@ -19,6 +19,7 @@ import com.winegrower.rallery.core.FolderItem
 import com.winegrower.rallery.core.MediaItem
 import com.winegrower.rallery.core.MediaRepository
 import com.winegrower.rallery.core.PersonItem
+import com.winegrower.rallery.core.SimilarGroup
 import com.winegrower.rallery.core.StoryItem
 import com.winegrower.rallery.core.canReadPlace
 import com.winegrower.rallery.core.hasAllFilesAccess
@@ -60,6 +61,7 @@ sealed interface Screen {
     data class Document(val item: MediaItem) : Screen
     data class Editor(val item: MediaItem) : Screen
     data class CutOut(val item: MediaItem) : Screen
+    data object Similar : Screen
     data class Collage(val items: List<MediaItem>) : Screen
     data class Person(val person: PersonItem) : Screen
     data object Equalizer : Screen
@@ -110,6 +112,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var favorites by mutableStateOf<List<MediaItem>>(emptyList())
         private set
+    /** Null until they are looked for. */
+    var similar by mutableStateOf<List<SimilarGroup>?>(null)
+        private set
+    /** Photos still to be looked at for [similar]. */
+    var looksLeft by mutableIntStateOf(0)
+        private set
     /** The system seems to be hiding where photos were taken. */
     var placesHidden by mutableStateOf(false)
         private set
@@ -133,6 +141,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val music = MusicPlayer(app) { notify("Не удалось прочитать трек") }
     private var faceJob: Job? = null
     private var detailsJob: Job? = null
+    private var similarJob: Job? = null
 
     init {
         val ctx = getApplication<Application>()
@@ -183,6 +192,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: Exception) {
                 Log.w("AppViewModel", "Changing the background failed", e)
                 notify(e.message ?: "Не удалось изменить фон")
+            }
+        }
+    }
+
+    fun eraseMarked(session: EditorSession) {
+        viewModelScope.launch {
+            try {
+                session.eraseMarked()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("AppViewModel", "Erasing failed", e)
+                notify(e.message ?: "Не удалось убрать")
+            } catch (e: OutOfMemoryError) {
+                notify("Не хватает памяти для этого фото")
             }
         }
     }
@@ -462,6 +486,29 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             // Some systems show places without the permission: ask for it only if none came through.
             val library = photos + videos
             placesHidden = library.isNotEmpty() && library.none { it.lat != null } && !canReadPlace(getApplication())
+        }
+    }
+
+    /** Looks at new photos and groups them again. The first time takes a while, so what is found is shown on the way. */
+    fun findSimilar() {
+        similarJob?.cancel()
+        similarJob = viewModelScope.launch {
+            try {
+                var shown = 0L
+                do {
+                    while (overlay is Screen.Viewer || overlay is Screen.Story) delay(500)
+                    looksLeft = repo.readLooks(30)
+                    if (looksLeft == 0 || SystemClock.elapsedRealtime() - shown > 3000) {
+                        similar = repo.similar()
+                        shown = SystemClock.elapsedRealtime()
+                    }
+                } while (looksLeft > 0)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                looksLeft = 0
+                notify(e.message ?: "Не удалось найти похожие фото")
+            }
         }
     }
 

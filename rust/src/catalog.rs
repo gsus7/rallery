@@ -1,5 +1,6 @@
 //! In-memory media catalog ingested from MediaStore / filesystem scans.
 
+use crate::similar::Look;
 use crate::stories::distance_km;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -57,6 +58,8 @@ pub struct MediaItem {
     pub dated: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details: Option<Details>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<Look>,
 }
 
 /// What was read from inside the file, valid while its `mtime` and `size` stay the same.
@@ -237,6 +240,7 @@ impl Catalog {
                     item.hidden = prev.hidden;
                     item.details =
                         prev.details.clone().filter(|d| d.mtime == item.mtime && d.size == item.size);
+                    item.look = prev.look.clone().filter(|l| l.mtime == item.mtime && l.size == item.size);
                     item.apply_details();
                 }
             }

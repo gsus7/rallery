@@ -63,6 +63,7 @@ import com.winegrower.rallery.ui.screens.MiniPlayer
 import com.winegrower.rallery.ui.screens.PeopleScreen
 import com.winegrower.rallery.ui.screens.PersonScreen
 import com.winegrower.rallery.ui.screens.PlayerScreen
+import com.winegrower.rallery.ui.screens.SimilarScreen
 import com.winegrower.rallery.ui.screens.StoryPlayerScreen
 import com.winegrower.rallery.ui.screens.TrashScreen
 import com.winegrower.rallery.ui.screens.ViewerScreen
@@ -155,6 +156,7 @@ private fun Overlay(vm: AppViewModel, screen: Screen) {
         is Screen.CutOut -> CutOutScreen(vm, remember(screen) { vm.cutOutFor(screen.item) })
         is Screen.Collage -> CollageScreen(vm, remember(screen) { vm.collageFor(screen) })
         is Screen.Person -> PersonScreen(vm, screen.person)
+        Screen.Similar -> SimilarScreen(vm)
         Screen.People -> PeopleScreen(vm)
         Screen.Hidden -> GridScreen(vm, "Скрытые", vm.hidden, showStories = false, onBack = { vm.back() })
         Screen.Favorites -> GridScreen(vm, "Избранное", vm.favorites, showStories = false, onBack = { vm.back() })

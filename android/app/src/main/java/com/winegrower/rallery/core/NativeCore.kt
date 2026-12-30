@@ -42,5 +42,10 @@ object NativeCore {
     @JvmStatic external fun pendingDetails(withPlace: Boolean, limit: Int): String
     /** Not JSON: the opacity of every pixel, or null. `rust/src/cutout.rs` describes the [hint]. */
     @JvmStatic external fun cutOut(pixels: IntArray, width: Int, height: Int, hint: ByteArray): ByteArray?
+    /** Not JSON: the photo without what the [mask] marks, or null. `rust/src/erase.rs` describes both. */
+    @JvmStatic external fun erase(pixels: IntArray, width: Int, height: Int, mask: ByteArray): IntArray?
+    @JvmStatic external fun pendingLooks(limit: Int): String
+    @JvmStatic external fun saveLooks(payload: String): String
+    @JvmStatic external fun similar(): String
     @JvmStatic external fun saveDetails(payload: String): String
 }

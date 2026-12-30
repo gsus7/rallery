@@ -63,6 +63,9 @@ data class PersonItem(
     val coverPath: String,
 )
 
+/** The best photo goes first; [copies] are all the same picture. */
+data class SimilarGroup(val items: List<MediaItem>, val copies: Boolean)
+
 data class Page(val total: Int, val items: List<MediaItem>)
 
 fun JSONObject.optStringOrEmpty(key: String): String =
@@ -107,6 +110,15 @@ fun parsePage(raw: String): Page {
         for (i in 0 until arr.length()) add(arr.getJSONObject(i).toMediaItem())
     }
     return Page(obj.optInt("total", items.size), items)
+}
+
+fun parseSimilar(raw: String): List<SimilarGroup> {
+    val groups = parseObject(raw).getJSONArray("groups")
+    return List(groups.length()) { i ->
+        val group = groups.getJSONObject(i)
+        val items = group.getJSONArray("items")
+        SimilarGroup(List(items.length()) { items.getJSONObject(it).toMediaItem() }, group.optBoolean("copies"))
+    }
 }
 
 fun parseItems(raw: String): List<MediaItem> {

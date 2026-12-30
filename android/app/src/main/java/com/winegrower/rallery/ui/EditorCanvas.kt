@@ -31,9 +31,10 @@ import com.winegrower.rallery.editor.EditorDocument
 import com.winegrower.rallery.editor.EditorSession
 import com.winegrower.rallery.editor.Layer
 import com.winegrower.rallery.editor.Zoom
+import com.winegrower.rallery.editor.strokePaint
 import com.winegrower.rallery.ui.theme.Palette
 
-enum class EditorMode { View, Draw, Layers, Backdrop }
+enum class EditorMode { View, Draw, Layers, Backdrop, Erase }
 
 /** The edited photo as it will be saved, with gestures for the brush or for moving layers. */
 @Composable
@@ -45,6 +46,10 @@ fun EditorCanvas(session: EditorSession, mode: EditorMode, modifier: Modifier) {
                 EditorMode.Draw -> brushGestures(session)
                 EditorMode.Layers -> layerGestures(session)
                 EditorMode.Backdrop -> backdropGestures(session)
+                EditorMode.Erase -> drawGestures({ zoomBy(session, it) }) { at ->
+                    val view = session.document.onScreen(space, session.zoom.within(session.document, space))
+                    session.startMarking(view, at.x, at.y, session.markWidthDp.dp.toPx())
+                }
             }
         },
     ) {
@@ -53,9 +58,27 @@ fun EditorCanvas(session: EditorSession, mode: EditorMode, modifier: Modifier) {
         val region = document.region()
         val edges = RectF(region).also { document.onScreen(size, zoom, turned = false).mapRect(it) }
         drawDocument(session, document.onScreen(size, zoom), Rect(edges.left, edges.top, edges.right, edges.bottom))
+        if (mode == EditorMode.Erase) drawMarks(session, document.onScreen(size, zoom))
         if (mode == EditorMode.Layers) {
             document.layer(session.selected)?.takeIf { it.visible }?.let { outline(it, document.onScreen(size, zoom)) }
         }
+    }
+}
+
+/** What is going to be removed, in one half transparent colour. */
+private fun DrawScope.drawMarks(session: EditorSession, view: Matrix) {
+    session.strokeVersion
+    if (session.marks.isEmpty()) return
+    drawIntoCanvas { canvas ->
+        val native = canvas.nativeCanvas
+        val saved = native.saveLayerAlpha(null, 150)
+        native.concat(view)
+        val paint = strokePaint().apply { color = android.graphics.Color.RED }
+        for (stroke in session.marks) {
+            paint.strokeWidth = stroke.width
+            native.drawPath(stroke.path, paint)
+        }
+        native.restoreToCount(saved)
     }
 }
 

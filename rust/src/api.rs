@@ -3,6 +3,7 @@
 use crate::catalog::{self, item_json, Catalog, Details, MediaItem, TownQuery};
 use crate::faces::{self, FaceDb};
 use crate::prefs::MusicPrefs;
+use crate::similar::{self, Look};
 use crate::store::{self, Store};
 use crate::stories;
 use serde_json::{json, Value};
@@ -581,6 +582,59 @@ pub fn save_details(payload: &str) -> ApiResult {
     Ok(json!({ "saved": ids.len(), "changed": changed }))
 }
 
+/// Photos without a fingerprint, the newest first.
+pub fn pending_looks(limit: i32) -> ApiResult {
+    let guard = state_mut()?;
+    let catalog = &guard.as_ref().unwrap().catalog;
+    let mut items: Vec<&MediaItem> = catalog
+        .items
+        .iter()
+        .filter(|i| similar::wanted(i) && !i.look.as_ref().is_some_and(|l| l.mtime == i.mtime && l.size == i.size))
+        .collect();
+    let left = items.len();
+    items.sort_by_key(|i| std::cmp::Reverse(i.taken));
+    items.truncate(limit.max(1) as usize);
+    let items: Vec<Value> =
+        items.iter().map(|i| json!({ "id": i.id, "path": i.path, "mtime": i.mtime, "size": i.size })).collect();
+    Ok(json!({ "items": items, "left": left }))
+}
+
+#[derive(serde::Deserialize)]
+struct SeenLook {
+    id: String,
+    #[serde(flatten)]
+    look: Look,
+}
+
+pub fn save_looks(payload: &str) -> ApiResult {
+    let seen: Vec<SeenLook> = serde_json::from_str(payload).map_err(|e| format!("bad looks: {e}"))?;
+    let mut guard = state_mut()?;
+    let state = guard.as_mut().unwrap();
+    let mut ids = Vec::new();
+    for SeenLook { id, look } in seen {
+        let Some(item) = state.catalog.get_mut(&id) else { continue };
+        if item.mtime == look.mtime && item.size == look.size {
+            item.look = Some(look);
+            ids.push(id);
+        }
+    }
+    state.save_items(&ids)?;
+    Ok(json!({ "saved": ids.len() }))
+}
+
+pub fn similar() -> ApiResult {
+    // Compared outside the lock: the lists on the screen must not wait for it.
+    let items: Vec<MediaItem> = {
+        let guard = state_mut()?;
+        guard.as_ref().unwrap().catalog.items.iter().filter(|i| similar::wanted(i)).cloned().collect()
+    };
+    let groups: Vec<Value> = similar::groups(items.iter())
+        .iter()
+        .map(|g| json!({ "copies": g.copies, "items": g.items.iter().map(|i| item_json(i)).collect::<Vec<_>>() }))
+        .collect();
+    Ok(json!({ "groups": groups }))
+}
+
 pub fn hidden_items() -> ApiResult {
     let guard = state_mut()?;
     let mut items: Vec<&MediaItem> = guard
@@ -836,6 +890,31 @@ mod tests {
         assert_eq!(save_details(&read("image:1", first, true, taken)).unwrap()["saved"], 0);
         assert_eq!(save_details(&read("image:1", first + 5, true, 0)).unwrap()["changed"], 1);
         assert_eq!(item("image:1").unwrap()["taken"], first + 5);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn looks_are_kept_until_the_file_changes() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp();
+        start(&dir);
+        let scan = |mtime: i64| {
+            let file = |n: i64| json!({"id": format!("image:{n}"), "path": format!("/{n}.jpg"), "name": "a.jpg", "kind": "image", "size": 5, "mtime": mtime});
+            json!({ "items": [file(1), file(2)] }).to_string()
+        };
+        let left = || pending_looks(1).unwrap()["left"].clone();
+        let found = || similar().unwrap()["groups"].as_array().unwrap().len();
+        let look = |n: i64| json!({"id": format!("image:{n}"), "mtime": 7, "size": 5, "hash": "0".repeat(64), "tones": "40".repeat(48), "sharp": 1.5});
+        ingest_catalog(&scan(7)).unwrap();
+        assert_eq!((left(), found()), (json!(2), 0));
+        assert_eq!(save_looks(&json!([look(1), look(2), look(3)]).to_string()).unwrap()["saved"], 2);
+        for _ in 0..2 {
+            assert_eq!(ingest_catalog(&scan(7)).unwrap()["changed"], 0);
+            assert_eq!((left(), found()), (json!(0), 1));
+            start(&dir);
+        }
+        ingest_catalog(&scan(8)).unwrap();
+        assert_eq!((left(), found()), (json!(2), 0));
         let _ = fs::remove_dir_all(dir);
     }
 

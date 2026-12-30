@@ -68,7 +68,9 @@ class EditorSession(val item: MediaItem) {
     /** For the screen only: saving works on another thread. */
     val blurs = BlurCache()
 
-    val canUndo get() = past.isNotEmpty()
+    val changed get() = past.isNotEmpty()
+    private val marking get() = tab == "erase" && marks.isNotEmpty()
+    val canUndo get() = changed || marking
     val canRedo get() = future.isNotEmpty()
 
     suspend fun load() {
@@ -101,6 +103,10 @@ class EditorSession(val item: MediaItem) {
     }
 
     fun undo() {
+        if (marking) {
+            marks = marks.dropLast(1)
+            return
+        }
         val previous = past.lastOrNull() ?: return
         future = future + document
         past = past.dropLast(1)
@@ -128,6 +134,59 @@ class EditorSession(val item: MediaItem) {
         val pixels = IntArray(small.width * small.height)
         small.getPixels(pixels, 0, small.width, 0, 0, small.width, small.height)
         edit { it.copy(adjustments = it.adjustments.improvedFor(pixels)) }
+    }
+
+    /** What is painted over to be removed from the photo; not a part of the document yet. */
+    var marks by mutableStateOf<List<BrushStroke>>(emptyList())
+        private set
+    var markWidthDp by mutableStateOf(28f)
+    var erasing by mutableStateOf(false)
+        private set
+
+    /** Paints over something that has to go. [view] maps the photo to the screen. */
+    fun startMarking(view: Matrix, x: Float, y: Float, width: Float): Live? {
+        val back = Matrix()
+        if (saving || erasing || !view.invert(back)) return null
+        val at = floatArrayOf(x, y).also(back::mapPoints)
+        val stroke = BrushStroke(at[0], at[1], back.mapRadius(width), Color.RED, false)
+        marks = marks + stroke
+        return object : Live {
+            override fun extend(x: Float, y: Float) {
+                val to = floatArrayOf(x, y).also(back::mapPoints)
+                stroke.extend(to[0], to[1])
+                strokeVersion++
+            }
+
+            override fun finish() {
+                stroke.finish()
+                strokeVersion++
+            }
+
+            override fun cancel() {
+                marks = marks - stroke
+            }
+        }
+    }
+
+    fun clearMarks() {
+        marks = emptyList()
+    }
+
+    /** Removes what is marked and fills the place with what is around it. */
+    suspend fun eraseMarked() {
+        if (marks.isEmpty() || erasing || saving) return
+        erasing = true
+        try {
+            val repairs = ThingEraser.erase(item.path, document, marks)
+            edit { it.copy(repairs = it.repairs + repairs) }
+            marks = emptyList()
+            if (document.backdrop == null) {
+                lastMask = null
+                cutOut.forget()
+            }
+        } finally {
+            erasing = false
+        }
     }
 
     /** The present look of the photo, to pick colours from. */
@@ -163,7 +222,7 @@ class EditorSession(val item: MediaItem) {
         if (mask == null) {
             finding = true
             try {
-                cutOut.load(context)
+                cutOut.load(context, document)
             } finally {
                 finding = false
             }

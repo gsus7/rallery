@@ -53,18 +53,36 @@ class CutOutSession(val item: MediaItem) {
     private var past by mutableStateOf<List<ByteArray>>(emptyList())
     val canUndo get() = past.isNotEmpty()
 
-    /** Opens the photo and looks for an object at once; returns false if nothing was found. */
-    suspend fun load(context: Context): Boolean {
+    /**
+     * Opens the photo and looks for an object at once; returns false if nothing was found.
+     * What was removed in [document] is not found any more.
+     */
+    suspend fun load(context: Context, document: EditorDocument? = null): Boolean {
         if (photo != null || failed || loading) return true
         loading = true
-        val loaded = MediaEditor.load(item.path, PHOTO_PX)
+        var loaded = MediaEditor.load(item.path, PHOTO_PX)
         if (loaded == null) {
             failed = true
             return true
         }
+        if (document != null && document.repairs.isNotEmpty()) {
+            loaded = loaded.copy(Bitmap.Config.ARGB_8888, true)!!
+            val canvas = Canvas(loaded)
+            canvas.scale(loaded.width / document.width.toFloat(), loaded.height / document.height.toFloat())
+            document.drawRepairs(canvas, Paint(Paint.FILTER_BITMAP_FLAG))
+        }
         mask = Bitmap.createBitmap(loaded.width, loaded.height, Bitmap.Config.ALPHA_8)
         photo = loaded
         return find(context)
+    }
+
+    /** The photo has changed: the next [load] starts anew. */
+    fun forget() {
+        photo = null
+        mask = null
+        past = emptyList()
+        empty = true
+        loading = false
     }
 
     /** Goes on from an earlier [result], or from nothing. */
@@ -141,10 +159,7 @@ class CutOutSession(val item: MediaItem) {
         val stroke = BrushStroke(at[0], at[1], back.mapRadius(width), Color.BLACK, tool == CutTool.Erase)
         val old = read()
         val outlining = tool == CutTool.Outline
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
+        val paint = strokePaint().apply {
             strokeWidth = stroke.width
             if (stroke.erase) xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
         }

@@ -25,23 +25,24 @@ class BlurCache {
         val adjustments: Adjustments,
         val below: List<Layer>,
         val backdrop: Backdrop?,
+        val repairs: List<Repair>,
         val version: Int,
     )
 
-    private var behind: Pair<Triple<Bitmap, Bitmap, Float>, Bitmap>? = null
+    private var behind: Pair<List<Any>, Bitmap>? = null
 
     /** The background of the photo out of focus. */
-    fun backdrop(photo: Bitmap, mask: Bitmap, strength: Float): Bitmap {
-        val key = Triple(photo, mask, strength)
+    fun backdrop(photo: Bitmap, document: EditorDocument, mask: Bitmap, strength: Float): Bitmap {
+        val key = listOf(photo, mask, strength, document.repairs)
         behind?.let { (old, bitmap) -> if (old == key) return bitmap }
-        return blurBehind(photo, mask, strength).also { behind = key to it }
+        return blurBehind(photo, document, mask, strength).also { behind = key to it }
     }
 
     private val made = HashMap<Long, Pair<Key, Bitmap>>()
 
     /** What lies under [layer], blurred. [document] holds only the layers below it. */
     fun get(layer: Layer, area: LayerContent.Blur, document: EditorDocument, photo: Bitmap, picture: (String) -> Bitmap?): Bitmap? {
-        val key = Key(photo, area, layer.matrix, document.adjustments, document.layers, document.backdrop, version)
+        val key = Key(photo, area, layer.matrix, document.adjustments, document.layers, document.backdrop, document.repairs, version)
         made[layer.id]?.let { (old, bitmap) -> if (old == key) return bitmap }
         val toLayer = Matrix()
         if (!layer.matrix.invert(toLayer)) return null
@@ -84,7 +85,7 @@ private fun blur(area: LayerContent.Blur, drawUnder: (Canvas) -> Unit): Bitmap {
 }
 
 /** Blurs [photo] without what [mask] covers: otherwise the subject would glow into its surroundings. */
-private fun blurBehind(photo: Bitmap, mask: Bitmap, strength: Float): Bitmap {
+private fun blurBehind(photo: Bitmap, document: EditorDocument, mask: Bitmap, strength: Float): Bitmap {
     // The square makes the weak end of the slider finer.
     val spread = mix(0.004f, 0.06f, strength * strength)
     val longest = max(photo.width, photo.height)
@@ -96,6 +97,10 @@ private fun blurBehind(photo: Bitmap, mask: Bitmap, strength: Float): Bitmap {
     val canvas = Canvas(copy)
     val all = Rect(0, 0, width, height)
     canvas.drawBitmap(photo, null, all, Paint(Paint.FILTER_BITMAP_FLAG))
+    val saved = canvas.save()
+    canvas.scale(width / document.width.toFloat(), height / document.height.toFloat())
+    document.drawRepairs(canvas, Paint(Paint.FILTER_BITMAP_FLAG))
+    canvas.restoreToCount(saved)
     canvas.drawBitmap(mask, null, all, Paint(Paint.FILTER_BITMAP_FLAG).apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT) })
     val pixels = IntArray(width * height)
     copy.getPixels(pixels, 0, width, 0, 0, width, height)

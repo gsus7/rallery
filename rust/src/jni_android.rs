@@ -2,8 +2,9 @@
 
 use crate::api;
 use crate::cutout;
+use crate::erase;
 use jni::objects::{JByteArray, JClass, JIntArray, JString};
-use jni::sys::{jboolean, jbyteArray, jint, jlong, jstring};
+use jni::sys::{jboolean, jbyteArray, jint, jintArray, jlong, jstring};
 use jni::JNIEnv;
 
 fn arg(env: &mut JNIEnv, value: &JString) -> String {
@@ -408,3 +409,52 @@ pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_cutOut<'l>(
         _ => std::ptr::null_mut(),
     }
 }
+
+/// Returns null if there is nothing to copy from.
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_erase<'l>(
+    env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    pixels: JIntArray<'l>,
+    width: jint,
+    height: jint,
+    mask: JByteArray<'l>,
+) -> jintArray {
+    let work = || {
+        let mut colors = vec![0i32; env.get_array_length(&pixels).ok()? as usize];
+        env.get_int_array_region(&pixels, 0, &mut colors).ok()?;
+        let mask = env.convert_byte_array(&mask).ok()?;
+        let result = erase::erase(&colors, width.max(0) as usize, height.max(0) as usize, &mask)?;
+        let array = env.new_int_array(result.len() as jint).ok()?;
+        env.set_int_array_region(&array, 0, &result).ok()?;
+        Some(array)
+    };
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
+        Ok(Some(array)) => array.into_raw(),
+        _ => std::ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_pendingLooks<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    limit: jint,
+) -> jstring {
+    ret(&mut env, api::run(|| api::pending_looks(limit)))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_saveLooks<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    payload: JString<'l>,
+) -> jstring {
+    let payload = arg(&mut env, &payload);
+    ret(&mut env, api::run(|| api::save_looks(&payload)))
+}
+
+jni_str!(
+    Java_com_winegrower_rallery_core_NativeCore_similar,
+    api::similar()
+);

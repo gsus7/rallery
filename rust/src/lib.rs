@@ -3,8 +3,10 @@
 mod api;
 mod catalog;
 mod cutout;
+mod erase;
 mod faces;
 mod jni_android;
 mod prefs;
+mod similar;
 mod store;
 mod stories;

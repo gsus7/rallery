@@ -128,7 +128,7 @@ fun GridScreen(
                 IconButton(onClick = { vm.open(Screen.Favorites) }) { Icon(Icons.Filled.Favorite, "Избранное") }
                 IconButton(onClick = { vm.open(Screen.People) }) { Icon(Icons.Filled.People, "Люди") }
                 IconButton(onClick = { vm.open(Screen.Hidden) }) { Icon(Icons.Filled.VisibilityOff, "Скрытые") }
-                IconButton(onClick = { vm.startScan() }) { Icon(Icons.Filled.Refresh, "Обновить") }
+                if (showStories) MoreMenu(vm) else IconButton(onClick = { vm.startScan() }) { Icon(Icons.Filled.Refresh, "Обновить") }
             }
         }
         if (search && title != null && onBack == null) {
@@ -222,6 +222,18 @@ fun GridScreen(
                     grouped[(if (found >= 0) found else -found - 2).coerceIn(grouped.indices)].first
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun MoreMenu(vm: AppViewModel) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { open = true }) { Icon(Icons.Filled.MoreVert, "Ещё") }
+        DropdownMenu(open, { open = false }) {
+            DropdownMenuItem({ Text("Похожие фото") }, { open = false; vm.open(Screen.Similar) })
+            DropdownMenuItem({ Text("Обновить") }, { open = false; vm.startScan() })
         }
     }
 }

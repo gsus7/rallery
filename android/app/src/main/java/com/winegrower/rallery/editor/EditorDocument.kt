@@ -35,6 +35,19 @@ class BrushStroke(startX: Float, startY: Float, val width: Float, val color: Int
     }
 
     fun finish() = path.lineTo(lastX, lastY)
+
+    fun bounds(): RectF {
+        val edges = RectF().also { path.computeBounds(it, true) }
+        edges.inset(-width / 2, -width / 2)
+        return edges
+    }
+}
+
+/** For drawing the path of a [BrushStroke]. */
+fun strokePaint() = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    style = Paint.Style.STROKE
+    strokeCap = Paint.Cap.ROUND
+    strokeJoin = Paint.Join.ROUND
 }
 
 enum class ShapeKind(val hasInside: Boolean) { Arrow(false), Line(false), Frame(true), Oval(true) }
@@ -197,8 +210,7 @@ data class Layer(
             var all: RectF? = null
             for (stroke in content.strokes) {
                 if (stroke.erase) continue
-                val edges = RectF().also { stroke.path.computeBounds(it, true) }
-                edges.inset(-stroke.width / 2, -stroke.width / 2)
+                val edges = stroke.bounds()
                 all = all?.apply { union(edges) } ?: edges
             }
             all
@@ -247,6 +259,7 @@ data class EditorDocument(
     val ratio: CropRatio? = null,
     val layers: List<Layer> = emptyList(),
     val backdrop: Backdrop? = null,
+    val repairs: List<Repair> = emptyList(),
 ) {
     /** The turned photo with nothing cut off, in pixels. */
     fun box(): RectF {
@@ -355,6 +368,7 @@ data class EditorDocument(
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         if (adjustments.recolors) paint.colorFilter = ColorMatrixColorFilter(adjustments.colorMatrix())
         canvas.drawBitmap(photo, null, RectF(0f, 0f, width.toFloat(), height.toFloat()), paint)
+        drawRepairs(canvas, paint)
         if (backdrop != null) drawBackdrop(canvas, photo, backdrop, paint, blurs, picture)
         layers.forEachIndexed { at, layer ->
             if (!layer.visible || layer.opacity <= 0f) return@forEachIndexed
@@ -363,6 +377,11 @@ data class EditorDocument(
             }
             drawLayer(canvas, layer, blurred, picture)
         }
+    }
+
+    /** Covers what was removed from the photo itself. */
+    fun drawRepairs(canvas: Canvas, paint: Paint) {
+        for (repair in repairs) canvas.drawBitmap(repair.image, null, repair.area, paint)
     }
 
     /** Goes over the photo with a hole for the subject: cutting out the subject itself fails on a canvas in memory. */
@@ -381,7 +400,7 @@ data class EditorDocument(
         canvas.clipRect(area)
         canvas.saveLayer(area, null)
         when (fill) {
-            is BackdropFill.Blurred -> canvas.drawBitmap(blurs.backdrop(photo, backdrop.mask, fill.strength), null, area, recolored)
+            is BackdropFill.Blurred -> canvas.drawBitmap(blurs.backdrop(photo, this, backdrop.mask, fill.strength), null, area, recolored)
             is BackdropFill.Plain -> canvas.drawColor(fill.color)
             is BackdropFill.Picture -> {
                 val place = fill.place()
@@ -433,11 +452,7 @@ data class EditorDocument(
             is LayerContent.Drawing -> {
                 // Apart from the photo: otherwise the eraser would wipe it, and crossing strokes would add up.
                 if (alpha < 255 || content.strokes.any { it.erase }) canvas.saveLayerAlpha(null, alpha)
-                val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    style = Paint.Style.STROKE
-                    strokeCap = Paint.Cap.ROUND
-                    strokeJoin = Paint.Join.ROUND
-                }
+                val paint = strokePaint()
                 for (stroke in content.strokes) {
                     paint.strokeWidth = stroke.width
                     paint.color = stroke.color

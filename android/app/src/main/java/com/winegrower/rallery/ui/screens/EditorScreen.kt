@@ -98,7 +98,7 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-private val TABS = listOf("adjust" to "Коррекция", "filter" to "Фильтры", "crop" to "Обрезка", "backdrop" to "Фон", "draw" to "Рисунок", "layers" to "Слои")
+private val TABS = listOf("adjust" to "Коррекция", "filter" to "Фильтры", "crop" to "Обрезка", "erase" to "Убрать", "backdrop" to "Фон", "draw" to "Рисунок", "layers" to "Слои")
 
 @Composable
 fun EditorScreen(vm: AppViewModel, item: MediaItem) {
@@ -114,10 +114,10 @@ private fun PhotoEditor(vm: AppViewModel, session: EditorSession) {
     var sticking by rememberSaveable { mutableStateOf(false) }
     // The layer whose text is being changed, or NEW_LABEL.
     var labelled by rememberSaveable { mutableStateOf<Long?>(null) }
-    val busy = session.saving || session.finding
+    val busy = session.saving || session.finding || session.erasing
     LaunchedEffect(session) { session.load() }
     fun close() {
-        if (session.canUndo) leaving = true else vm.back()
+        if (session.changed || session.marks.isNotEmpty()) leaving = true else vm.back()
     }
     // Leaving while saving would drop the copy half way.
     BackHandler { if (!busy) close() }
@@ -157,7 +157,7 @@ private fun PhotoEditor(vm: AppViewModel, session: EditorSession) {
             Box(Modifier.weight(1f))
             Tool(Icons.AutoMirrored.Filled.Undo, "Отменить", !busy && session.canUndo, session::undo)
             Tool(Icons.AutoMirrored.Filled.Redo, "Вернуть", !busy && session.canRedo, session::redo)
-            TextButton(enabled = !busy && session.canUndo, onClick = { vm.saveEdit(session) }) {
+            TextButton(enabled = !busy && session.changed, onClick = { vm.saveEdit(session) }) {
                 Text(if (session.saving) "Сохраняю…" else "Сохранить")
             }
         }
@@ -206,6 +206,10 @@ private fun PhotoEditor(vm: AppViewModel, session: EditorSession) {
 @Composable
 private fun EditorPane(session: EditorSession, modifier: Modifier) = when (session.tab) {
     "crop" -> CropPane(session, modifier)
+    "erase" -> Box(modifier, contentAlignment = Alignment.Center) {
+        EditorCanvas(session, EditorMode.Erase, Modifier.fillMaxSize())
+        if (session.erasing) CircularProgressIndicator()
+    }
     "backdrop" -> Box(modifier, contentAlignment = Alignment.Center) {
         EditorCanvas(session, EditorMode.Backdrop, Modifier.fillMaxSize())
         if (session.finding) CircularProgressIndicator()
@@ -227,6 +231,7 @@ private fun EditorControls(
 ) = when (session.tab) {
     "crop" -> CropControls(session, enabled)
     "filter" -> FilterControls(session, enabled)
+    "erase" -> EraseControls(vm, session, enabled)
     "backdrop" -> BackdropControls(vm, session, enabled, onPickBackdrop)
     "draw" -> DrawControls(vm, session, enabled)
     "layers" -> LayerControls(session, enabled, onPick, onStick, onLabel)
@@ -350,6 +355,31 @@ private fun AdjustControls(session: EditorSession, enabled: Boolean) {
             TextButton(enabled = enabled, onClick = session::improve) { Text("Улучшить") }
             TextButton(enabled = enabled, onClick = { session.edit { it.quarterTurn() } }) { Text("Повернуть на 90°") }
             TextButton(enabled = enabled, onClick = { session.edit { it.mirror() } }) { Text("Отразить") }
+        }
+    }
+}
+
+/** Removes a passer-by, a wire or a spot. */
+@Composable
+private fun EraseControls(vm: AppViewModel, session: EditorSession, enabled: Boolean) {
+    val marked = session.marks.isNotEmpty()
+    Column(Modifier.padding(horizontal = 12.dp)) {
+        Setting("Толщина", session.markWidthDp, 6f..80f, enabled) { session.markWidthDp = it }
+        Text(
+            when {
+                session.erasing -> "Убираю…"
+                marked -> "Закрасьте предмет целиком, вместе с тенью, не задевая соседние."
+                else -> "Закрасьте лишнее. Двумя пальцами фото приближается."
+            },
+            Modifier.padding(horizontal = 12.dp),
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Row(Modifier.horizontalScroll(rememberScrollState())) {
+            TextButton(enabled = enabled && marked, onClick = { vm.eraseMarked(session) }) { Text("Убрать закрашенное") }
+            TextButton(enabled = enabled && marked, onClick = session::clearMarks) { Text("Сбросить") }
+            if (session.zoom.scale > 1f) {
+                TextButton(enabled = enabled, onClick = { session.zoom = Zoom() }) { Text("Показать целиком") }
+            }
         }
     }
 }
