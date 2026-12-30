@@ -1,8 +1,9 @@
 //! JNI bindings for `com.winegrower.rallery.core.NativeCore`.
 
 use crate::api;
-use jni::objects::{JClass, JString};
-use jni::sys::{jboolean, jint, jlong, jstring};
+use crate::cutout;
+use jni::objects::{JByteArray, JClass, JIntArray, JString};
+use jni::sys::{jboolean, jbyteArray, jint, jlong, jstring};
 use jni::JNIEnv;
 
 fn arg(env: &mut JNIEnv, value: &JString) -> String {
@@ -383,4 +384,27 @@ pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_saveDetails<'
 ) -> jstring {
     let payload = arg(&mut env, &payload);
     ret(&mut env, api::run(|| api::save_details(&payload)))
+}
+
+/// Returns null if there is nothing to cut out.
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_cutOut<'l>(
+    env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    pixels: JIntArray<'l>,
+    width: jint,
+    height: jint,
+    hint: JByteArray<'l>,
+) -> jbyteArray {
+    let work = || {
+        let mut colors = vec![0i32; env.get_array_length(&pixels).ok()? as usize];
+        env.get_int_array_region(&pixels, 0, &mut colors).ok()?;
+        let hint = env.convert_byte_array(&hint).ok()?;
+        let mask = cutout::cut_out(&colors, width.max(0) as usize, height.max(0) as usize, &hint)?;
+        env.byte_array_from_slice(&mask).ok()
+    };
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
+        Ok(Some(mask)) => mask.into_raw(),
+        _ => std::ptr::null_mut(),
+    }
 }

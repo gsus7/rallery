@@ -6,8 +6,15 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
 import java.util.UUID
+import java.util.zip.Deflater
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 import kotlin.math.max
 
 data class StickerGroup(val name: String, val stickers: List<File>)
@@ -68,22 +75,105 @@ class StickerStore(context: Context) {
         val bitmap = resolver.openInputStream(uri)!!.use {
             BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
         }!!
-        // Shown in the list only when it is complete.
-        val name = UUID.randomUUID().toString()
-        val draft = File(folder, "$name.tmp")
         try {
-            draft.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
-            check(draft.renameTo(File(folder, "$name.png")))
+            write(folder, UUID.randomUUID().toString()) { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
         } finally {
-            draft.delete()
             bitmap.recycle()
         }
+    }
+
+    /** The sticker is shown in the list only when it is complete. */
+    private fun write(folder: File, name: String, fill: (OutputStream) -> Unit) {
+        val draft = File(folder, "$name.tmp")
+        try {
+            draft.outputStream().use(fill)
+            check(draft.renameTo(File(folder, "$name.png"))) { "Не удалось сохранить стикер" }
+        } finally {
+            draft.delete()
+        }
+    }
+
+    suspend fun save(group: String, sticker: Bitmap) = withContext(Dispatchers.IO) {
+        val folder = folder(group).apply { mkdirs() }
+        write(folder, UUID.randomUUID().toString()) { check(sticker.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+    }
+
+    /** Writes all groups into one ZIP file; returns the number of stickers. */
+    suspend fun backUp(file: Uri): Int = withContext(Dispatchers.IO) {
+        val groups = groups()
+        val output = checkNotNull(resolver.openOutputStream(file, "wt")) { "Не удалось записать файл" }
+        ZipOutputStream(output.buffered()).use { zip ->
+            // The pictures are compressed already.
+            zip.setLevel(Deflater.NO_COMPRESSION)
+            for (group in groups) {
+                // An entry of its own keeps a group that is still empty.
+                zip.putNextEntry(ZipEntry("${group.name}/"))
+                zip.closeEntry()
+                for (sticker in group.stickers) {
+                    zip.putNextEntry(ZipEntry("${group.name}/${sticker.name}"))
+                    sticker.inputStream().use { it.copyTo(zip) }
+                    zip.closeEntry()
+                }
+            }
+        }
+        groups.sumOf { it.stickers.size }
+    }
+
+    /** Adds the stickers from such a file to the present ones; returns how many of them are new. */
+    suspend fun restore(file: Uri): Int = withContext(Dispatchers.IO) {
+        val known = groups().flatMap { it.stickers }.map { it.name }.toMutableSet()
+        val input = checkNotNull(resolver.openInputStream(file)) { "Не удалось открыть файл" }
+        var (added, seen) = 0 to 0
+        ZipInputStream(input.buffered()).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                val (group, name) = stickerEntry(entry.name) ?: continue
+                seen++
+                val folder = folder(group).apply { mkdirs() }
+                if (name == null) continue
+                val image = zip.readUpTo(MAX_FILE) ?: continue
+                val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(image, 0, image.size, options)
+                if (options.outWidth !in 1..MAX_SIDE || options.outHeight !in 1..MAX_SIDE) continue
+                // The same sticker gets the same name, so loading a copy twice does not double anything.
+                val id = runCatching { UUID.fromString(name) }.getOrElse { UUID.nameUUIDFromBytes(image) }
+                if (!known.add("$id.png")) continue
+                write(folder, id.toString()) { it.write(image) }
+                added++
+            }
+        }
+        check(seen > 0) { "В этом файле нет стикеров" }
+        added
     }
 
     private fun folder(name: String) = File(root, groupFolder(name))
 
     private companion object {
         const val MAX_PX = 1536
+        const val MAX_SIDE = 8192
+        const val MAX_FILE = 30 shl 20
+    }
+}
+
+/** The group and the name, without its ending, of an entry in a copy; no name for a group itself, null for anything else. */
+fun stickerEntry(path: String): Pair<String, String?>? {
+    val parts = path.split('/')
+    if (parts.size != 2) return null
+    val group = runCatching { groupFolder(parts[0]) }.getOrNull() ?: return null
+    if (parts[1].isEmpty()) return group to null
+    if (!parts[1].endsWith(".png", ignoreCase = true) || parts[1].startsWith(".")) return null
+    return group to parts[1].dropLast(4)
+}
+
+/** The rest of the entry, or null if it is longer than [limit]. */
+private fun InputStream.readUpTo(limit: Int): ByteArray? {
+    val result = ByteArrayOutputStream()
+    val buffer = ByteArray(64 * 1024)
+    while (true) {
+        val count = read(buffer)
+        if (count < 0) return result.toByteArray()
+        if (result.size() + count > limit) return null
+        result.write(buffer, 0, count)
     }
 }
 

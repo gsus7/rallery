@@ -53,6 +53,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.winegrower.rallery.core.hasAllFilesAccess
 import com.winegrower.rallery.ui.screens.AudioScreen
 import com.winegrower.rallery.ui.screens.DocumentScreen
+import com.winegrower.rallery.ui.screens.CutOutScreen
 import com.winegrower.rallery.ui.screens.EditorScreen
 import com.winegrower.rallery.ui.screens.EqualizerScreen
 import com.winegrower.rallery.ui.screens.GridScreen
@@ -150,6 +151,7 @@ private fun Overlay(vm: AppViewModel, screen: Screen) {
             vm.back()
         }
         is Screen.Editor -> EditorScreen(vm, screen.item)
+        is Screen.CutOut -> CutOutScreen(vm, remember(screen) { vm.cutOutFor(screen.item) })
         is Screen.Person -> PersonScreen(vm, screen.person)
         Screen.People -> PeopleScreen(vm)
         Screen.Hidden -> GridScreen(vm, "Скрытые", vm.hidden, showStories = false, onBack = { vm.back() })

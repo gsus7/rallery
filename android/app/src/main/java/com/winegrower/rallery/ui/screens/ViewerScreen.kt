@@ -120,6 +120,7 @@ fun ViewerScreen(vm: AppViewModel, screen: Screen.Viewer) {
                             DropdownMenuItem({ Text("На карте") }, { menu = false; vm.open(Screen.Map(item)) })
                         }
                         if (item.kind == "image") {
+                            DropdownMenuItem({ Text("Вырезать стикер") }, { menu = false; vm.open(Screen.CutOut(item)) })
                             DropdownMenuItem({ Text("Использовать как обои") }, { menu = false; vm.setWallpaper(item) })
                             DropdownMenuItem({ Text("Фото контакта") }, { menu = false; MediaActions.setContactPhoto(context, item) })
                         }

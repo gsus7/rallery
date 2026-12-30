@@ -5,7 +5,6 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.ColorMatrix
 import android.graphics.Matrix
 import android.graphics.RectF
 import android.net.Uri
@@ -26,35 +25,6 @@ import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.sin
-
-/** Settings of the adjust tab. */
-data class Adjustments(
-    val rotate: Float = 0f,
-    val flip: Boolean = false,
-    val brightness: Float = 0f,
-    val contrast: Float = 1f,
-    val saturation: Float = 1f,
-) {
-    val recolors get() = brightness != 0f || contrast != 1f || saturation != 1f
-
-    fun colorMatrix(): FloatArray {
-        val t = brightness * 255f
-        val c = contrast
-        return ColorMatrix().apply {
-            setSaturation(saturation)
-            postConcat(
-                ColorMatrix(
-                    floatArrayOf(
-                        c, 0f, 0f, 0f, t,
-                        0f, c, 0f, 0f, t,
-                        0f, 0f, c, 0f, t,
-                        0f, 0f, 0f, 1f, 0f,
-                    ),
-                ),
-            )
-        }.array
-    }
-}
 
 /** Width and height of the box around a [width] x [height] image turned by [degrees]. */
 fun rotatedSize(width: Float, height: Float, degrees: Float): Pair<Float, Float> {

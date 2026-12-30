@@ -2,6 +2,7 @@
 
 mod api;
 mod catalog;
+mod cutout;
 mod faces;
 mod jni_android;
 mod prefs;

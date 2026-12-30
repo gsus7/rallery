@@ -29,6 +29,7 @@ import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
@@ -62,12 +63,14 @@ import coil.compose.AsyncImage
 import com.winegrower.rallery.editor.StickerGroup
 import com.winegrower.rallery.editor.StickerStore
 import com.winegrower.rallery.ui.AppViewModel
+import com.winegrower.rallery.ui.Screen
 import com.winegrower.rallery.ui.theme.Palette
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.io.File
+import java.time.LocalDate
 
-private const val FIRST_GROUP = "Мои стикеры"
+internal const val FIRST_GROUP = "Мои стикеры"
 
 /** What the user is asked about at the moment. */
 private enum class Question { NewGroup, Rename, DeleteGroup, DeleteStickers, Move }
@@ -82,6 +85,7 @@ internal fun StickerPicker(vm: AppViewModel, onClose: () -> Unit, onPick: (File)
     var groups by remember { mutableStateOf<List<StickerGroup>?>(null) }
     var chosen by rememberSaveable { mutableStateOf<String?>(null) }
     var picked by remember { mutableStateOf(emptySet<File>()) }
+    var cutting by rememberSaveable { mutableStateOf(false) }
     var question by rememberSaveable { mutableStateOf<Question?>(null) }
     val group = groups?.let { all -> all.find { it.name == chosen } ?: all.firstOrNull() }
 
@@ -112,6 +116,19 @@ internal fun StickerPicker(vm: AppViewModel, onClose: () -> Unit, onPick: (File)
             vm.notify(if (failed == 0) "Добавлено: ${images.size}" else "Добавлено: ${images.size - failed}, не удалось прочитать: $failed")
         }
     }
+    val copyTo = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { file ->
+        if (file != null) act { vm.notify("В копии стикеров: ${store.backUp(file)}") }
+    }
+    val copyFrom = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { file ->
+        if (file != null) act {
+            val added = store.restore(file)
+            vm.notify(if (added > 0) "Добавлено: $added" else "Все стикеры из копии уже есть")
+        }
+    }
+    if (cutting) {
+        PicturePicker(vm, onClose = { cutting = false }) { cutting = false; vm.open(Screen.CutOut(it)) }
+        return
+    }
     fun addImages() = files.launch(arrayOf("image/png", "image/webp"))
 
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
@@ -120,7 +137,13 @@ internal fun StickerPicker(vm: AppViewModel, onClose: () -> Unit, onPick: (File)
                 IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") }
                 Text("Стикеры", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
                 IconButton(onClick = ::addImages) { Icon(Icons.Filled.AddPhotoAlternate, "Добавить PNG") }
-                if (group != null) GroupMenu { question = it }
+                IconButton(onClick = { cutting = true }) { Icon(Icons.Filled.ContentCut, "Вырезать из фото") }
+                StickerMenu(
+                    group != null,
+                    onAsk = { question = it },
+                    onBackUp = { copyTo.launch("rallery-stickers-${LocalDate.now()}.zip") }.takeIf { groups.orEmpty().any { it.stickers.isNotEmpty() } },
+                    onRestore = { copyFrom.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) },
+                )
             } else {
                 IconButton(onClick = { picked = emptySet() }) { Icon(Icons.Filled.Close, "Отменить выбор") }
                 Text("${picked.size}", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
@@ -141,7 +164,7 @@ internal fun StickerPicker(vm: AppViewModel, onClose: () -> Unit, onPick: (File)
         val stickers = group?.stickers.orEmpty()
         if (groups != null && stickers.isEmpty()) {
             Column(Modifier.fillMaxSize().padding(32.dp), Arrangement.Center, Alignment.CenterHorizontally) {
-                Text("Добавьте картинки PNG или WebP с прозрачным фоном. Они сохранятся в приложении.")
+                Text("Добавьте картинки PNG или WebP с прозрачным фоном. Они сохранятся в приложении. Ещё стикер можно вырезать из своего фото.")
                 Button(onClick = ::addImages, Modifier.padding(top = 16.dp)) { Text("Добавить") }
             }
         }
@@ -205,13 +228,20 @@ internal fun StickerPicker(vm: AppViewModel, onClose: () -> Unit, onPick: (File)
 }
 
 @Composable
-private fun GroupMenu(onAsk: (Question) -> Unit) {
+private fun StickerMenu(hasGroup: Boolean, onAsk: (Question) -> Unit, onBackUp: (() -> Unit)?, onRestore: () -> Unit) {
     var open by remember { mutableStateOf(false) }
+
+    @Composable
+    fun Line(title: String, onClick: () -> Unit) = DropdownMenuItem({ Text(title) }, onClick = { open = false; onClick() })
     Box {
-        IconButton(onClick = { open = true }) { Icon(Icons.Filled.MoreVert, "Группа") }
+        IconButton(onClick = { open = true }) { Icon(Icons.Filled.MoreVert, "Ещё") }
         DropdownMenu(open, onDismissRequest = { open = false }) {
-            DropdownMenuItem({ Text("Переименовать группу") }, onClick = { open = false; onAsk(Question.Rename) })
-            DropdownMenuItem({ Text("Удалить группу") }, onClick = { open = false; onAsk(Question.DeleteGroup) })
+            if (hasGroup) {
+                Line("Переименовать группу") { onAsk(Question.Rename) }
+                Line("Удалить группу") { onAsk(Question.DeleteGroup) }
+            }
+            if (onBackUp != null) Line("Сохранить копию всех стикеров", onBackUp)
+            Line("Загрузить из копии", onRestore)
         }
     }
 }

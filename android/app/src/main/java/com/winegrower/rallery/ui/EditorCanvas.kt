@@ -89,14 +89,26 @@ private fun EditorDocument.onScreen(space: Size, zoom: Zoom, turned: Boolean = t
     }
 }
 
-/** Keeps the photo from being dragged off the screen. */
-private fun Zoom.within(document: EditorDocument, space: Size): Zoom {
-    val region = document.region()
-    val box = fitted(Size(region.width(), region.height()), space)
+/** Keeps a picture of the size [content], fitted into [space], from being dragged off the screen. */
+internal fun Zoom.within(content: Size, space: Size): Zoom {
+    val box = fitted(content, space)
     val scale = scale.coerceIn(1f, MAX_ZOOM)
     val farX = ((box.width * scale - space.width) / 2).coerceAtLeast(0f)
     val farY = ((box.height * scale - space.height) / 2).coerceAtLeast(0f)
     return Zoom(scale, x.coerceIn(-farX, farX), y.coerceIn(-farY, farY))
+}
+
+private fun Zoom.within(document: EditorDocument, space: Size) = document.region().let { within(Size(it.width(), it.height()), space) }
+
+/** Follows two fingers. */
+internal fun Zoom.changedBy(event: PointerEvent, content: Size, space: Size): Zoom {
+    val centre = event.calculateCentroid(useCurrent = false)
+    if (!centre.isSpecified) return this
+    val old = within(content, space)
+    val scale = (old.scale * event.calculateZoom()).coerceIn(1f, MAX_ZOOM)
+    val focus = centre - Offset(space.width / 2, space.height / 2)
+    val moved = focus - (focus - Offset(old.x, old.y)) * (scale / old.scale) + event.calculatePan()
+    return Zoom(scale, moved.x, moved.y).within(content, space)
 }
 
 private const val MAX_ZOOM = 10f
@@ -117,16 +129,11 @@ private fun DrawScope.outline(layer: Layer, view: Matrix) {
     }
 }
 
-private val PointerInputScope.space get() = Size(size.width.toFloat(), size.height.toFloat())
+internal val PointerInputScope.space get() = Size(size.width.toFloat(), size.height.toFloat())
 
 private fun PointerInputScope.zoomBy(session: EditorSession, event: PointerEvent) {
-    val centre = event.calculateCentroid(useCurrent = false)
-    if (!centre.isSpecified) return
-    val old = session.zoom.within(session.document, space)
-    val scale = (old.scale * event.calculateZoom()).coerceIn(1f, MAX_ZOOM)
-    val focus = centre - Offset(size.width / 2f, size.height / 2f)
-    val moved = focus - (focus - Offset(old.x, old.y)) * (scale / old.scale) + event.calculatePan()
-    session.zoom = Zoom(scale, moved.x, moved.y).within(session.document, space)
+    val region = session.document.region()
+    session.zoom = session.zoom.changedBy(event, Size(region.width(), region.height()), space)
 }
 
 private suspend fun PointerInputScope.viewGestures(session: EditorSession) = awaitEachGesture {
@@ -138,14 +145,17 @@ private suspend fun PointerInputScope.viewGestures(session: EditorSession) = awa
     } while (event.changes.any { it.pressed })
 }
 
-/** One finger draws, two fingers enlarge and move the photo. */
-@OptIn(ExperimentalComposeUiApi::class)
-private suspend fun PointerInputScope.brushGestures(session: EditorSession) = awaitEachGesture {
-    val down = awaitFirstDown()
-    if (session.saving) return@awaitEachGesture
-    down.consume()
+private suspend fun PointerInputScope.brushGestures(session: EditorSession) = drawGestures({ zoomBy(session, it) }) { at ->
     val view = session.document.onScreen(space, session.zoom.within(session.document, space))
-    val stroke = session.startDrawing(view, down.position.x, down.position.y, session.brush.widthDp.dp.toPx())
+    if (session.saving) null else session.startDrawing(view, at.x, at.y, session.brush.widthDp.dp.toPx())
+}
+
+/** One finger draws what [begin] starts, two fingers enlarge and move the photo. */
+@OptIn(ExperimentalComposeUiApi::class)
+internal suspend fun PointerInputScope.drawGestures(onZoom: (PointerEvent) -> Unit, begin: (Offset) -> EditorSession.Live?) = awaitEachGesture {
+    val down = awaitFirstDown()
+    down.consume()
+    val stroke = begin(down.position)
     var zooming = false
     var length = 0f
     try {
@@ -156,7 +166,7 @@ private suspend fun PointerInputScope.brushGestures(session: EditorSession) = aw
                 stroke?.cancel()
             }
             if (zooming) {
-                zoomBy(session, event)
+                onZoom(event)
             } else {
                 event.changes.find { it.id == down.id && it.pressed }?.let { change ->
                     length += (change.position - change.previousPosition).getDistance()

@@ -1,14 +1,18 @@
 package com.winegrower.rallery.ui.screens
 
+import android.graphics.Bitmap
 import android.graphics.RectF
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -22,11 +26,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Redo
@@ -55,9 +61,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -74,6 +84,7 @@ import com.winegrower.rallery.editor.DrawTool
 import com.winegrower.rallery.editor.EditorSession
 import com.winegrower.rallery.editor.Layer
 import com.winegrower.rallery.editor.LayerContent
+import com.winegrower.rallery.editor.PhotoFilter
 import com.winegrower.rallery.editor.Zoom
 import com.winegrower.rallery.faces.findFaceBoxes
 import com.winegrower.rallery.ui.AppViewModel
@@ -82,10 +93,11 @@ import com.winegrower.rallery.ui.EditorCanvas
 import com.winegrower.rallery.ui.EditorMode
 import com.winegrower.rallery.ui.drawDocument
 import com.winegrower.rallery.ui.theme.Palette
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-private val TABS = listOf("adjust" to "Коррекция", "crop" to "Обрезка", "draw" to "Рисунок", "layers" to "Слои")
+private val TABS = listOf("adjust" to "Коррекция", "filter" to "Фильтры", "crop" to "Обрезка", "draw" to "Рисунок", "layers" to "Слои")
 
 @Composable
 fun EditorScreen(vm: AppViewModel, item: MediaItem) {
@@ -196,6 +208,7 @@ private fun EditorControls(
     onLabel: (Long) -> Unit,
 ) = when (session.tab) {
     "crop" -> CropControls(session, enabled)
+    "filter" -> FilterControls(session, enabled)
     "draw" -> DrawControls(vm, session, enabled)
     "layers" -> LayerControls(session, enabled, onPick, onStick, onLabel)
     else -> AdjustControls(session, enabled)
@@ -205,7 +218,7 @@ private fun EditorControls(
 private fun EditorTabs(session: EditorSession, enabled: Boolean) {
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(4.dp)) {
         for ((key, title) in TABS) {
-            TextButton(enabled = enabled, onClick = { session.tab = key }) {
+            TextButton(enabled = enabled, onClick = { session.tab = key }, contentPadding = PaddingValues(horizontal = 9.dp)) {
                 Text(title, color = if (session.tab == key) Palette.rust else Palette.sand)
             }
         }
@@ -313,9 +326,50 @@ private fun AdjustControls(session: EditorSession, enabled: Boolean) {
         Adjust("Яркость", value.brightness, -0.5f..0.5f) { copy(brightness = it) }
         Adjust("Контраст", value.contrast, 0.5f..1.8f) { copy(contrast = it) }
         Adjust("Насыщенность", value.saturation, 0f..2f) { copy(saturation = it) }
-        Row {
+        Adjust("Теплота", value.warmth, -1f..1f) { copy(warmth = it) }
+        Row(Modifier.horizontalScroll(rememberScrollState())) {
+            TextButton(enabled = enabled, onClick = session::improve) { Text("Улучшить") }
             TextButton(enabled = enabled, onClick = { session.edit { it.quarterTurn() } }) { Text("Повернуть на 90°") }
             TextButton(enabled = enabled, onClick = { session.edit { it.mirror() } }) { Text("Отразить") }
+        }
+    }
+}
+
+/** Every filter is shown on the photo itself, with the other colour settings applied. */
+@Composable
+private fun FilterControls(session: EditorSession, enabled: Boolean) {
+    val value = session.document.adjustments
+    val photo = session.photo ?: return
+    val small = remember(photo) {
+        val scale = 160f / minOf(photo.width, photo.height)
+        Bitmap.createScaledBitmap(photo, (photo.width * scale).roundToInt(), (photo.height * scale).roundToInt(), true).asImageBitmap()
+    }
+    Column(Modifier.padding(horizontal = 12.dp)) {
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 4.dp)) {
+            items(PhotoFilter.entries) { filter ->
+                val chosen = value.filter == filter
+                Column(
+                    Modifier.width(76.dp).clickable(enabled) {
+                        session.edit { it.copy(adjustments = it.adjustments.copy(filter = filter, filterStrength = 1f)) }
+                    },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Image(
+                        small,
+                        null,
+                        Modifier.size(72.dp).clip(RoundedCornerShape(8.dp))
+                            .border(if (chosen) 3.dp else 0.dp, if (chosen) Palette.rust else Color.Transparent, RoundedCornerShape(8.dp)),
+                        contentScale = ContentScale.Crop,
+                        colorFilter = ColorFilter.colorMatrix(ColorMatrix(value.copy(filter = filter, filterStrength = 1f).colorMatrix())),
+                    )
+                    Text(filter.title, color = if (chosen) Palette.rust else Palette.sand, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                }
+            }
+        }
+        if (value.filter != PhotoFilter.None) {
+            Setting("Сила фильтра", value.filterStrength, 0f..1f, enabled, session::seal) { new ->
+                session.edit("filter") { it.copy(adjustments = it.adjustments.copy(filterStrength = new)) }
+            }
         }
     }
 }
@@ -460,7 +514,7 @@ private fun LayerRow(session: EditorSession, layer: Layer, chosen: Boolean, enab
 }
 
 @Composable
-private fun PicturePicker(vm: AppViewModel, onClose: () -> Unit, onPick: (MediaItem) -> Unit) {
+internal fun PicturePicker(vm: AppViewModel, onClose: () -> Unit, onPick: (MediaItem) -> Unit) {
     val context = LocalContext.current
     BackHandler(onBack = onClose)
     Column(Modifier.fillMaxSize().statusBarsPadding()) {

@@ -40,5 +40,7 @@ object NativeCore {
     @JvmStatic external fun facesForMedia(id: String): String
     @JvmStatic external fun pendingFaces(limit: Int): String
     @JvmStatic external fun pendingDetails(withPlace: Boolean, limit: Int): String
+    /** Not JSON: the opacity of every pixel, or null. `rust/src/cutout.rs` describes the [hint]. */
+    @JvmStatic external fun cutOut(pixels: IntArray, width: Int, height: Int, hint: ByteArray): ByteArray?
     @JvmStatic external fun saveDetails(payload: String): String
 }

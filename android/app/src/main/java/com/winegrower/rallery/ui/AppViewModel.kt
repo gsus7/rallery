@@ -2,6 +2,7 @@ package com.winegrower.rallery.ui
 
 import android.app.Application
 import android.database.ContentObserver
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -22,8 +23,10 @@ import com.winegrower.rallery.core.StoryItem
 import com.winegrower.rallery.core.canReadPlace
 import com.winegrower.rallery.core.hasAllFilesAccess
 import com.winegrower.rallery.core.optStringOrEmpty
+import com.winegrower.rallery.editor.CutOutSession
 import com.winegrower.rallery.editor.EditorSession
 import com.winegrower.rallery.editor.MediaEditor
+import com.winegrower.rallery.editor.StickerStore
 import com.winegrower.rallery.faces.FaceIndexer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -54,6 +57,7 @@ sealed interface Screen {
     data class Story(val story: StoryItem) : Screen
     data class Document(val item: MediaItem) : Screen
     data class Editor(val item: MediaItem) : Screen
+    data class CutOut(val item: MediaItem) : Screen
     data class Person(val person: PersonItem) : Screen
     data object Equalizer : Screen
     data object Player : Screen
@@ -116,6 +120,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val scanMutex = Mutex()
     private var foreground = false
     private var editor: EditorSession? = null
+    private var cutOut: CutOutSession? = null
     private var libraryDirty = false
     private val libraryObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
         override fun onChange(selfChange: Boolean) = onLibraryChanged()
@@ -152,12 +157,44 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun back(): Boolean {
         if (stack.isEmpty()) return false
         if (overlay is Screen.Editor) editor = null
+        if (overlay is Screen.CutOut) cutOut = null
         stack = stack.dropLast(1)
         return true
     }
 
     fun editorFor(item: MediaItem): EditorSession =
         editor?.takeIf { it.item.path == item.path } ?: EditorSession(item).also { editor = it }
+
+    fun cutOutFor(item: MediaItem): CutOutSession =
+        cutOut?.takeIf { it.item.path == item.path } ?: CutOutSession(item).also { cutOut = it }
+
+    /** Runs a step of cutting out; [nothing] is said if it returns false. */
+    fun cutting(nothing: String, work: suspend () -> Boolean) {
+        viewModelScope.launch {
+            try {
+                if (!work()) notify(nothing)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("AppViewModel", "Cutting out failed", e)
+                notify("Не получилось вырезать")
+            }
+        }
+    }
+
+    fun saveSticker(session: CutOutSession, group: String, sticker: Bitmap) {
+        viewModelScope.launch {
+            try {
+                StickerStore(getApplication()).save(group, sticker)
+                notify("Стикер сохранён")
+                if (cutOut === session) back()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                notify(e.message ?: "Не удалось сохранить стикер")
+            }
+        }
+    }
 
     fun saveEdit(session: EditorSession) {
         if (session.saving) return

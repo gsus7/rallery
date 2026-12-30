@@ -13,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.max
 
 /** [x] and [y] move the middle of the photo, in screen pixels. */
 data class Zoom(val scale: Float = 1f, val x: Float = 0f, val y: Float = 0f)
@@ -116,6 +117,16 @@ class EditorSession(val item: MediaItem) {
         openEdit = null
         document = version
         if (version.layer(selected) == null) selected = null
+    }
+
+    /** Chooses brightness, contrast, saturation and warmth for this photo; the sliders show them. */
+    fun improve() {
+        val photo = photo ?: return
+        val scale = 256f / max(photo.width, photo.height)
+        val small = Bitmap.createScaledBitmap(photo, (photo.width * scale).toInt().coerceAtLeast(1), (photo.height * scale).toInt().coerceAtLeast(1), true)
+        val pixels = IntArray(small.width * small.height)
+        small.getPixels(pixels, 0, small.width, 0, 0, small.width, small.height)
+        edit { it.copy(adjustments = it.adjustments.improvedFor(pixels)) }
     }
 
     /** The present look of the photo, to pick colours from. */
