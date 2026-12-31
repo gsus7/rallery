@@ -2,6 +2,7 @@ package com.winegrower.rallery.ui.screens
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,6 +12,8 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -21,6 +24,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -31,9 +35,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.winegrower.rallery.ui.AppViewModel
 import com.winegrower.rallery.ui.BackupStep
+import com.winegrower.rallery.ui.Screen
 import com.winegrower.rallery.ui.theme.Palette
 import java.time.Instant
 import java.time.LocalDate
@@ -64,6 +71,14 @@ fun BackupScreen(vm: AppViewModel) {
             if (vm.lastBackup > 0) Text("Последняя копия: ${dayText(vm.lastBackup)}", color = Palette.sand)
             Button({ asking = true }, Modifier.fillMaxWidth(), enabled = step == null) { Text("Сохранить копию") }
             OutlinedButton({ open.launch(arrayOf("*/*")) }, Modifier.fillMaxWidth(), enabled = step == null) { Text("Загрузить из копии") }
+            Row(
+                Modifier.fillMaxWidth().toggleable(vm.backupReminds, role = Role.Switch, onValueChange = vm::remindOfBackup),
+                Arrangement.spacedBy(16.dp),
+                Alignment.CenterVertically,
+            ) {
+                Text("Напоминать о копии раз в месяц, если что-то изменилось", Modifier.weight(1f))
+                Switch(vm.backupReminds, onCheckedChange = null)
+            }
             Text(
                 "Самих фото, видео, музыки и документов в копии нет: перенесите их на новый телефон сначала, а копию загрузите после. " +
                     "Файлы Rallery узнает по имени и размеру, даже в другой папке.",
@@ -105,6 +120,22 @@ fun BackupScreen(vm: AppViewModel) {
             title = { Text(step.title) },
             text = { Text(step.text, Modifier.verticalScroll(rememberScrollState())) },
         )
+    }
+}
+
+/** Stands above the photos when it is time for a new copy. */
+@Composable
+fun BackupReminder(vm: AppViewModel) {
+    Column(Modifier.fillMaxWidth().padding(12.dp, 4.dp).clip(RoundedCornerShape(12.dp)).background(Palette.card).padding(16.dp, 12.dp, 8.dp, 4.dp)) {
+        Text(
+            if (vm.lastBackup > 0) "Последней копии больше месяца, и с тех пор кое-что изменилось."
+            else "Подписи, имена людей, избранное и плейлисты пропадут вместе с приложением. Сохраните их копию.",
+            Modifier.padding(end = 8.dp),
+        )
+        Row(Modifier.align(Alignment.End)) {
+            TextButton(vm::snoozeBackup) { Text("Позже") }
+            TextButton({ vm.open(Screen.Backup) }) { Text("Сохранить копию") }
+        }
     }
 }
 

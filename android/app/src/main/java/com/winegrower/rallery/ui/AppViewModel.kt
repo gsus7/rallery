@@ -123,6 +123,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Null when nothing is going on. */
     var backupStep by mutableStateOf<BackupStep?>(null)
         private set
+    /** It is time to remind of a new copy. */
+    var backupDue by mutableStateOf(false)
+        private set
+    var backupReminds by mutableStateOf(backups.reminds)
+        private set
     /** For the copy whose place is just being chosen. */
     var backupPassword: String? = null
     var lastBackup by mutableStateOf(backups.last)
@@ -243,6 +248,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 .onFailure { notify("Не удалось открыть базу: ${it.message}") }
             // Show the saved library right away; the scan then brings it up to date.
             refresh().join()
+            checkBackup()
             startScan()
         }
     }
@@ -462,6 +468,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             backups.save(target, password)
             lastBackup = backups.last
+            checkBackup()
             BackupStep.Done("Копия сохранена", if (locked) "Она зашифрована: без пароля её не открыть." else "Она не зашифрована, храните её у себя.")
         }
     }
@@ -477,6 +484,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             backups.load()
         }
         music.equalizer?.reload()
+        checkBackup()
         refresh().join()
         startBackgroundWork()
         val text = buildList {
@@ -485,6 +493,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (loaded.stickers > 0) add("Новых стикеров: ${loaded.stickers}.")
         }
         return BackupStep.Done("Копия загружена", text.joinToString("\n\n"))
+    }
+
+    private suspend fun checkBackup() {
+        // Before the core is ready there is nothing to remind of.
+        backupDue = try {
+            backups.isDue()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    fun snoozeBackup() {
+        backups.snooze()
+        backupDue = false
+    }
+
+    fun remindOfBackup(value: Boolean) {
+        backups.reminds = value
+        backupReminds = value
+        viewModelScope.launch { checkBackup() }
     }
 
     fun closeBackup() {
@@ -647,6 +677,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun setForeground(value: Boolean) {
         foreground = value
         if (value && libraryDirty) scheduleScan()
+        if (value) viewModelScope.launch { checkBackup() }
         // A new day has its own stories.
         if (value && stories.isNotEmpty()) viewModelScope.launch { stories = runCatching { repo.stories() }.getOrDefault(stories) }
     }

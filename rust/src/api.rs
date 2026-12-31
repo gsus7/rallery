@@ -943,6 +943,13 @@ pub fn back_up(path: &str) -> ApiResult {
     Ok(json!({ "ok": true }))
 }
 
+/// Whether a copy is worth making: see [`backup::worth`].
+pub fn backup_worth() -> ApiResult {
+    let mut guard = state_mut()?;
+    let (count, mark) = backup::worth(&guard.as_mut().unwrap().parts());
+    Ok(json!({ "count": count, "mark": mark }))
+}
+
 /// Adds what is in such a copy to what is here.
 pub fn load_backup(path: &str) -> ApiResult {
     let file = fs::File::open(path).map_err(|e| e.to_string())?;

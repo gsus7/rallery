@@ -683,3 +683,8 @@ pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_loadBackup<'l
     let path = arg(&mut env, &path);
     ret(&mut env, api::run(|| api::load_backup(&path)))
 }
+
+jni_str!(
+    Java_com_winegrower_rallery_core_NativeCore_backupWorth,
+    api::backup_worth()
+);

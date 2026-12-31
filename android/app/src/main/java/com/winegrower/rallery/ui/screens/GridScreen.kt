@@ -173,6 +173,7 @@ fun GridScreen(
                 }
             }
         }
+        if (showStories && title != null && vm.backupDue && picked.isEmpty() && !search) BackupReminder(vm)
         if (items.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Пока пусто") }
         } else {

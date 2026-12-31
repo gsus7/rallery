@@ -204,6 +204,25 @@ pub fn make(parts: &Parts, now: i64) -> Backup {
     }
 }
 
+/// How many things there are to keep, and a mark that changes with any of them. Moving files does not change it.
+pub fn worth(parts: &Parts) -> (usize, String) {
+    let all = || parts.catalog.items.iter().chain(&parts.catalog.missing);
+    let names: HashMap<&str, &str> = all().map(|i| (i.id.as_str(), i.name.as_str())).collect();
+    let mut lines: Vec<String> = all()
+        .filter(|i| i.favorite || i.hidden || !i.caption.is_empty() || i.chosen.is_some())
+        .map(|i| format!("{:?}", (&i.name, i.size, i.favorite, i.hidden, &i.caption, i.chosen)))
+        .collect();
+    lines.extend(parts.faces.people.iter().filter(|p| !p.name.is_empty()).map(|p| format!("{:?}", (&p.name, p.hidden))));
+    lines.extend(parts.playlists.iter().map(|p| {
+        let tracks: Vec<_> = p.tracks.iter().filter_map(|t| names.get(t.as_str())).collect();
+        format!("{:?}", (&p.name, tracks))
+    }));
+    lines.sort_unstable();
+    // FNV-1a: the same in every version of the app.
+    let mark = lines.iter().flat_map(|l| l.bytes().chain([0])).fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+    (lines.len(), format!("{mark:016x}"))
+}
+
 /// For every note the place of its file in `all`, and whether the contents are the same.
 fn find(notes: &[Note], all: &[&MediaItem], present: usize) -> Vec<Option<(usize, bool)>> {
     let mut found: Vec<Option<(usize, bool)>> = vec![None; notes.len()];
@@ -567,6 +586,24 @@ mod tests {
         assert_eq!(item(&new, "7").caption, "Первый снег");
         assert_eq!((new.playlists.len(), &new.playlists[0].tracks[..]), (1, &["6".to_string(), "8".into()][..]));
         assert_eq!(new.story_music["year-2020"], "/b/y.mp3");
+    }
+
+    #[test]
+    fn the_mark_changes_with_what_the_user_does() {
+        let mut phone = Phone::new(&[("1", "/a/1.jpg", 10), ("2", "/a/2.mp3", 20)]);
+        assert_eq!(worth(&phone.parts()).0, 0);
+        phone.catalog.items[0].caption = "Снег".into();
+        phone.playlists.push(Playlist { id: "p".into(), name: "Дорога".into(), tracks: vec!["2".into()] });
+        let before = worth(&phone.parts());
+        assert_eq!(before.0, 2);
+        // The same on another phone, in another folder and order.
+        let mut other = Phone::new(&[("8", "/b/2.mp3", 20), ("9", "/b/1.jpg", 10)]);
+        load(&phone.copy(), &mut other.parts());
+        assert_eq!(worth(&other.parts()), before);
+        phone.catalog.items[0].caption = "Лёд".into();
+        let caption = worth(&phone.parts()).1;
+        phone.playlists[0].tracks.clear();
+        assert!(caption != before.1 && worth(&phone.parts()).1 != caption);
     }
 
     #[test]

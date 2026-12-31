@@ -36,6 +36,26 @@ class Backups(private val context: Context, private val repo: MediaRepository) {
     /** When the last copy was saved, or 0. */
     val last: Long get() = ui.getLong(LAST, 0)
 
+    /** Whether to remind of a copy once in a while. */
+    var reminds: Boolean
+        get() = ui.getBoolean(REMINDS, true)
+        set(value) = ui.edit().putBoolean(REMINDS, value).apply()
+
+    fun snooze() = ui.edit().putLong(SNOOZED, System.currentTimeMillis() + SNOOZE).apply()
+
+    suspend fun isDue(): Boolean = withContext(Dispatchers.IO) {
+        val worth = worth()
+        val now = System.currentTimeMillis()
+        if (worth.count > 0 && last == 0L && ui.getLong(SINCE, 0) == 0L) ui.edit().putLong(SINCE, now).apply()
+        CopyHistory(reminds, last, ui.getLong(SINCE, 0), ui.getLong(SNOOZED, 0), ui.getString(MARK, null)).isDue(worth, now)
+    }
+
+    private suspend fun worth(): Worth {
+        val names = stickers.groups().flatMap { group -> group.stickers.map { "${group.name}/${it.name}" } }.sorted()
+        val (count, mark) = repo.backupWorth()
+        return Worth(count + names.size, "$mark:${names.hashCode()}")
+    }
+
     /** Nothing unencrypted may stay behind. */
     fun tidy() {
         folder.deleteRecursively()
@@ -50,6 +70,7 @@ class Backups(private val context: Context, private val repo: MediaRepository) {
     suspend fun save(target: Uri, password: String?) = withContext(Dispatchers.IO) {
         try {
             begin()
+            val worth = worth()
             repo.backUp(library)
             ZipOutputStream(zip.outputStream().buffered()).use { out ->
                 out.putNextEntry(ZipEntry(LIBRARY))
@@ -65,7 +86,7 @@ class Backups(private val context: Context, private val repo: MediaRepository) {
             val sum = output.use { out -> ready.inputStream().use { it.copyWithSum(out) } }
             val written = context.contentResolver.openInputStream(target)?.use { it.copyWithSum(null) }
             check(written.contentEquals(sum)) { "Копия записалась с ошибкой, попробуйте ещё раз" }
-            ui.edit().putLong(LAST, System.currentTimeMillis()).apply()
+            ui.edit().putLong(LAST, System.currentTimeMillis()).putString(MARK, worth.mark).remove(SNOOZED).apply()
         } catch (e: Throwable) {
             // Half a copy is worse than none.
             withContext(NonCancellable) { discard(target) }
@@ -110,9 +131,15 @@ class Backups(private val context: Context, private val repo: MediaRepository) {
                 file.getInputStream(entry).use { from -> library.outputStream().use { from.copyTo(it) } }
                 file.getEntry(SETTINGS)?.let { file.getInputStream(it).use { from -> JSONObject(from.readBytes().decodeToString()) } }
             }
+            val before = worth().count
             val result = repo.loadBackup(library)
             if (settings != null) use(settings)
             val (added, _) = ZipInputStream(zip.inputStream().buffered()).use { stickers.unpack(it, STICKERS) }
+            ui.edit().apply {
+                putLong(SINCE, System.currentTimeMillis())
+                // All there is now came from that copy.
+                if (before == 0) putString(MARK, worth().mark)
+            }.apply()
             Loaded(result.optLong("made"), result.optInt("found"), result.optInt("lost"), added)
         } catch (e: ZipException) {
             throw IllegalStateException("Файл копии повреждён", e)
@@ -149,6 +176,10 @@ class Backups(private val context: Context, private val repo: MediaRepository) {
         const val SETTINGS = "settings.json"
         const val STICKERS = "stickers/"
         const val LAST = "last_backup"
+        const val SINCE = "backup_since"
+        const val SNOOZED = "backup_snoozed"
+        const val MARK = "backup_mark"
+        const val REMINDS = "backup_reminds"
         // A wrong type would make every later reading of it fail.
         val FLAGS = setOf("reading_serif", "enabled")
         val NUMBERS = setOf("reading_size")

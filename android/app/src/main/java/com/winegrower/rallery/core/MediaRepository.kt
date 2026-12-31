@@ -335,6 +335,11 @@ class MediaRepository(private val context: Context) {
     /** Writes what the user has put in to [file]. */
     suspend fun backUp(file: File) = withContext(Dispatchers.IO) { parseObject(NativeCore.backUp(file.path)) }
 
+    /** How many things a copy would keep, and a mark that changes with any of them. */
+    suspend fun backupWorth(): Pair<Int, String> = withContext(Dispatchers.IO) {
+        parseObject(NativeCore.backupWorth()).run { getInt("count") to getString("mark") }
+    }
+
     /** Adds what is in such a file to what is here. */
     suspend fun loadBackup(file: File) = withContext(Dispatchers.IO) { parseObject(NativeCore.loadBackup(file.path)) }
 
