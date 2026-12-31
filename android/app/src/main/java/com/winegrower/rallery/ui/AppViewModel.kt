@@ -19,6 +19,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import coil.imageLoader
 import com.winegrower.rallery.audio.MusicPlayer
+import com.winegrower.rallery.backup.Backups
 import com.winegrower.rallery.core.FolderItem
 import com.winegrower.rallery.core.GroupBy
 import com.winegrower.rallery.core.MediaItem
@@ -84,6 +85,7 @@ sealed interface Screen {
     data class CutOut(val item: MediaItem) : Screen
     data object Similar : Screen
     data object Undated : Screen
+    data object Backup : Screen
     data class Collage(val items: List<MediaItem>) : Screen
     data class Person(val person: PersonItem) : Screen
     data object Equalizer : Screen
@@ -102,6 +104,13 @@ data class SafeRequest(val kind: Kind, val then: (ByteArray) -> Unit) {
 /** Files on their way into the safe or out of it; [part] goes from 0 to 1. */
 data class SafeMove(val inside: Boolean, val number: Int, val count: Int, val part: Float)
 
+/** Where saving or loading a copy is. */
+sealed interface BackupStep {
+    data class Working(val text: String) : BackupStep
+    data class Password(val wrong: Boolean) : BackupStep
+    data class Done(val title: String, val text: String) : BackupStep
+}
+
 /** A story being saved as a video; [file] is there when it is done. */
 data class Film(val progress: Float, val file: File? = null)
 
@@ -110,6 +119,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val indexer = FaceIndexer(app, repo)
     val hiddenLock = HiddenLock(app)
     val safe = Safe(app)
+    private val backups = Backups(app, repo)
+    /** Null when nothing is going on. */
+    var backupStep by mutableStateOf<BackupStep?>(null)
+        private set
+    /** For the copy whose place is just being chosen. */
+    var backupPassword: String? = null
+    var lastBackup by mutableStateOf(backups.last)
+        private set
 
     var tab by mutableStateOf<Screen>(Screen.Photos)
         private set
@@ -416,6 +433,63 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             notify(if (failed == 0) "Удалено" else "Не удалось удалить: $failed")
             Safe.openKey?.let { showSafe(it) }
         }
+    }
+
+    private fun backupWork(text: String, work: suspend () -> BackupStep?) {
+        if (backupStep is BackupStep.Working) return
+        backupStep = BackupStep.Working(text)
+        viewModelScope.launch {
+            backupStep = try {
+                work()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("AppViewModel", "The copy failed", e)
+                withContext(Dispatchers.IO) { backups.tidy() }
+                BackupStep.Done("Не получилось", e.message ?: "Неизвестная ошибка")
+            }
+        }
+    }
+
+    fun saveBackup(target: Uri, locked: Boolean) {
+        val password = backupPassword
+        backupPassword = null
+        backupWork("Сохраняю копию") {
+            if (locked && password == null) {
+                // The app was closed while the place was being chosen.
+                withContext(Dispatchers.IO) { backups.discard(target) }
+                error("Пароль не сохранился, начните ещё раз")
+            }
+            backups.save(target, password)
+            lastBackup = backups.last
+            BackupStep.Done("Копия сохранена", if (locked) "Она зашифрована: без пароля её не открыть." else "Она не зашифрована, храните её у себя.")
+        }
+    }
+
+    fun fetchBackup(source: Uri) = backupWork("Открываю копию") { if (backups.fetch(source)) BackupStep.Password(wrong = false) else loadBackup() }
+
+    fun unlockBackup(password: String) = backupWork("Открываю копию") { if (backups.unlock(password)) loadBackup() else BackupStep.Password(wrong = true) }
+
+    private suspend fun loadBackup(): BackupStep {
+        val loaded = scanMutex.withLock {
+            // Only files that are known already can get back what belongs to them.
+            repo.rescan()
+            backups.load()
+        }
+        music.equalizer?.reload()
+        refresh().join()
+        startBackgroundWork()
+        val text = buildList {
+            add("Найдено файлов: ${loaded.found}.")
+            if (loaded.lost > 0) add("Не найдено: ${loaded.lost}. Если вы ещё не перенесли их на этот телефон, перенесите и загрузите копию ещё раз.")
+            if (loaded.stickers > 0) add("Новых стикеров: ${loaded.stickers}.")
+        }
+        return BackupStep.Done("Копия загружена", text.joinToString("\n\n"))
+    }
+
+    fun closeBackup() {
+        if (backupStep is BackupStep.Password) viewModelScope.launch(Dispatchers.IO) { backups.tidy() }
+        backupStep = null
     }
 
     fun editorFor(item: MediaItem): EditorSession =

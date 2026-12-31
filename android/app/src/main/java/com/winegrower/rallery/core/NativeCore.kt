@@ -68,4 +68,6 @@ object NativeCore {
     @JvmStatic external fun playlists(): String
     @JvmStatic external fun editPlaylist(id: String, payload: String): String
     @JvmStatic external fun deletePlaylist(id: String): String
+    @JvmStatic external fun backUp(path: String): String
+    @JvmStatic external fun loadBackup(path: String): String
 }

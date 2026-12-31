@@ -249,6 +249,7 @@ private fun MoreMenu(vm: AppViewModel) {
         DropdownMenu(open, { open = false }) {
             DropdownMenuItem({ Text("Похожие фото") }, { open = false; vm.open(Screen.Similar) })
             if (vm.undated.isNotEmpty()) DropdownMenuItem({ Text("Без даты съёмки: ${vm.undated.size}") }, { open = false; vm.open(Screen.Undated) })
+            DropdownMenuItem({ Text("Резервная копия") }, { open = false; vm.open(Screen.Backup) })
             DropdownMenuItem({ Text("Обновить") }, { open = false; vm.startScan() })
         }
     }

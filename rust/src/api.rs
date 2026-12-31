@@ -1,5 +1,6 @@
 //! JSON-in/JSON-out API used by JNI. Every call returns a payload or `{"error":"..."}`.
 
+use crate::backup::{self, Backup, Parts};
 use crate::catalog::{self, item_json, Catalog, Details, Diff, MediaItem, TownQuery};
 use crate::faces::{self, FaceDb};
 use crate::playlists::{Edit, Playlist};
@@ -12,6 +13,7 @@ use crate::words::{tidy, Words};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::{BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -76,6 +78,17 @@ pub fn now_ms() -> i64 {
 }
 
 impl State {
+    fn parts(&mut self) -> Parts<'_> {
+        Parts {
+            catalog: &mut self.catalog,
+            faces: &mut self.faces,
+            prefs: &mut self.prefs,
+            playlists: &mut self.playlists,
+            seen: &mut self.seen,
+            story_music: &mut self.story_music,
+        }
+    }
+
     fn save_items(&self, ids: &[String]) -> Result<(), String> {
         self.store.save_items(ids.iter().filter_map(|id| self.catalog.get(id)), &[])
     }
@@ -918,6 +931,34 @@ pub fn delete_playlist(id: &str) -> ApiResult {
     Ok(json!({ "ok": true }))
 }
 
+/// Writes a copy of all that the user has put in to `path`.
+pub fn back_up(path: &str) -> ApiResult {
+    let copy = {
+        let mut guard = state_mut()?;
+        backup::make(&guard.as_mut().unwrap().parts(), now_ms())
+    };
+    let mut file = BufWriter::new(fs::File::create(path).map_err(|e| e.to_string())?);
+    serde_json::to_writer(&mut file, &copy).map_err(|e| e.to_string())?;
+    file.flush().map_err(|e| e.to_string())?;
+    Ok(json!({ "ok": true }))
+}
+
+/// Adds what is in such a copy to what is here.
+pub fn load_backup(path: &str) -> ApiResult {
+    let file = fs::File::open(path).map_err(|e| e.to_string())?;
+    let copy: Backup = serde_json::from_reader(BufReader::new(file)).map_err(|_| "Файл копии повреждён")?;
+    backup::check(&copy)?;
+    let mut guard = state_mut()?;
+    let state = guard.as_mut().unwrap();
+    let report = backup::load(&copy, &mut state.parts());
+    let diff = Diff { changed: report.changed, ..Default::default() };
+    state.store.save_scan(&diff, Some((&state.faces, &state.prefs)))?;
+    state.store.save_meta("playlists", &state.playlists)?;
+    state.store.save_meta("stories_seen", &state.seen)?;
+    state.store.save_meta("story_music", &state.story_music)?;
+    Ok(json!({ "found": report.found, "lost": report.lost, "made": copy.made }))
+}
+
 pub fn similar() -> ApiResult {
     // Compared outside the lock: the lists on the screen must not wait for it.
     let items: Vec<MediaItem> = {
@@ -1415,6 +1456,38 @@ mod tests {
             adopt(&back.to_string()).unwrap();
         }
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_copy_brings_everything_to_an_empty_phone() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, other) = (temp(), temp());
+        let copy = dir.join("copy.json");
+        let copy = copy.to_str().unwrap();
+        start(&dir);
+        ingest_catalog(&scan(&dir, 3)).unwrap();
+        set_caption(r#"["image:1"]"#, "Снег").unwrap();
+        set_favorite(r#"["image:2"]"#, true).unwrap();
+        let face = |i: usize| json!({"key": "", "mediaId": format!("image:{i}"), "index": 0, "embedding": vec![1.0f32; 192]});
+        ingest_faces(&json!({ "faces": [face(0), face(1)], "mediaIds": ["image:0", "image:1"] }).to_string()).unwrap();
+        name_person("person-1", "Аня").unwrap();
+        back_up(copy).unwrap();
+        start(&other);
+        ingest_catalog(&scan(&dir, 3)).unwrap();
+        assert_eq!(load_backup(copy).unwrap()["lost"], 0);
+        for _ in 0..2 {
+            assert_eq!((&item("image:1").unwrap()["caption"], &item("image:2").unwrap()["favorite"]), (&json!("Снег"), &json!(true)));
+            let person = people().unwrap()["people"][0].clone();
+            assert_eq!((&person["name"], &person["count"]), (&json!("Аня"), &json!(2)));
+            start(&other);
+            ingest_catalog(&scan(&dir, 3)).unwrap();
+        }
+        fs::write(copy, "{\"version\":1,").unwrap();
+        assert!(load_backup(copy).is_err());
+        fs::write(copy, "{\"version\":99}").unwrap();
+        assert!(load_backup(copy).unwrap_err().contains("новой"));
+        let _ = fs::remove_dir_all(dir);
+        let _ = fs::remove_dir_all(other);
     }
 
     #[test]

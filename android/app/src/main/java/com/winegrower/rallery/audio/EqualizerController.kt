@@ -25,6 +25,12 @@ class EqualizerController(context: Context) {
         release()
         if (sessionId == 0) return
         equalizer = runCatching { Equalizer(0, sessionId) }.getOrNull()
+        reload()
+    }
+
+    /** Takes over what is saved. */
+    fun reload() {
+        revision++
         val eq = equalizer ?: return
         runCatching {
             eq.enabled = enabled

@@ -663,3 +663,23 @@ pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_setStoryMusic
     let (id, path) = (arg(&mut env, &id), arg(&mut env, &path));
     ret(&mut env, api::run(|| api::set_story_music(&id, &path)))
 }
+
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_backUp<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    path: JString<'l>,
+) -> jstring {
+    let path = arg(&mut env, &path);
+    ret(&mut env, api::run(|| api::back_up(&path)))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_loadBackup<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    path: JString<'l>,
+) -> jstring {
+    let path = arg(&mut env, &path);
+    ret(&mut env, api::run(|| api::load_backup(&path)))
+}

@@ -64,7 +64,7 @@ import com.winegrower.rallery.ui.ZoomableImage
 import com.winegrower.rallery.ui.theme.Palette
 import kotlinx.coroutines.launch
 
-private const val SHORTEST_PASSWORD = 8
+const val SHORTEST_PASSWORD = 8
 
 /** Stands before the closed safe: opens it with the lock of the phone, asks for the password or offers a new safe. */
 @Composable
@@ -284,7 +284,7 @@ private fun PasswordDialog(vm: AppViewModel, request: SafeRequest) {
 }
 
 @Composable
-private fun PasswordField(label: String, value: String, onDone: (() -> Unit)?, onChange: (String) -> Unit) {
+fun PasswordField(label: String, value: String, onDone: (() -> Unit)?, onChange: (String) -> Unit) {
     var shown by remember { mutableStateOf(false) }
     OutlinedTextField(
         value,

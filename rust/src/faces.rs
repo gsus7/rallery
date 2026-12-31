@@ -86,6 +86,11 @@ fn next_id(people: &[Person]) -> u64 {
 }
 
 impl FaceDb {
+    /// The number for the next new person.
+    pub fn next_id(&self) -> u64 {
+        next_id(&self.people)
+    }
+
     pub fn ingest(&mut self, batch: &Batch) -> usize {
         let mut by_key: HashMap<String, usize> =
             self.faces.iter().enumerate().map(|(i, f)| (f.key.clone(), i)).collect();
@@ -408,7 +413,7 @@ fn l2_normalize(v: &mut [f32]) {
     }
 }
 
-fn cosine(a: &[f32], b: &[f32]) -> f32 {
+pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
     if a.is_empty() || a.len() != b.len() {
         return 0.0;
     }

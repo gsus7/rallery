@@ -332,6 +332,12 @@ class MediaRepository(private val context: Context) {
 
     suspend fun deletePlaylist(id: String) = withContext(Dispatchers.IO) { parseObject(NativeCore.deletePlaylist(id)) }
 
+    /** Writes what the user has put in to [file]. */
+    suspend fun backUp(file: File) = withContext(Dispatchers.IO) { parseObject(NativeCore.backUp(file.path)) }
+
+    /** Adds what is in such a file to what is here. */
+    suspend fun loadBackup(file: File) = withContext(Dispatchers.IO) { parseObject(NativeCore.loadBackup(file.path)) }
+
     /** Frees the memory of the reader until it is needed again. */
     suspend fun closeReader() = reader.close()
 

@@ -1,6 +1,7 @@
 //! Rallery native core: media catalog, stories, trash, story-music prefs and face clusters.
 
 mod api;
+mod backup;
 mod catalog;
 mod cutout;
 mod erase;

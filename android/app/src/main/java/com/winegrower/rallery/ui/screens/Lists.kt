@@ -198,6 +198,7 @@ fun LibraryMenu(vm: AppViewModel, more: @Composable (close: () -> Unit) -> Unit 
         DropdownMenu(open, { open = false }) {
             more { open = false }
             DropdownMenuItem({ Text("Скрытые") }, { open = false; vm.open(Screen.Hidden) })
+            DropdownMenuItem({ Text("Резервная копия") }, { open = false; vm.open(Screen.Backup) })
             DropdownMenuItem({ Text("Обновить") }, { open = false; vm.startScan() })
         }
     }

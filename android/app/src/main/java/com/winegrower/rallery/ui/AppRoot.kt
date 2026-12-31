@@ -54,6 +54,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.winegrower.rallery.core.hasAllFilesAccess
 import com.winegrower.rallery.ui.screens.AudioScreen
 import com.winegrower.rallery.ui.screens.DocumentScreen
+import com.winegrower.rallery.ui.screens.BackupScreen
 import com.winegrower.rallery.ui.screens.CollageScreen
 import com.winegrower.rallery.ui.screens.CutOutScreen
 import com.winegrower.rallery.ui.screens.DocumentsScreen
@@ -176,6 +177,7 @@ private fun Overlay(vm: AppViewModel, screen: Screen) {
         is Screen.Collage -> CollageScreen(vm, remember(screen) { vm.collageFor(screen) })
         is Screen.Person -> PersonScreen(vm, screen.person)
         Screen.Similar -> SimilarScreen(vm)
+        Screen.Backup -> BackupScreen(vm)
         Screen.People -> PeopleScreen(vm)
         Screen.Hidden -> GridScreen(vm, "Скрытые", vm.hidden, showStories = false, onBack = { vm.back() }) {
             TextButton(onClick = { vm.open(Screen.Safe) }) { Text("Сейф") }
