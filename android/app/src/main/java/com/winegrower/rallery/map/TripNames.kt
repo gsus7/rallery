@@ -18,8 +18,9 @@ class TripNames(private val context: Context) {
             names[key] = name
             if (name.isEmpty()) story else story.copy(title = "$name, ${story.whenText}")
         }
-        if (names != saved.all) {
-            saved.edit().clear().apply { names.forEach { (key, name) -> putString(key, name) } }.apply()
+        // Stories come and go, but a name once found stays useful.
+        if (names.any { (key, name) -> saved.getString(key, null) != name }) {
+            saved.edit().apply { names.forEach { (key, name) -> putString(key, name) } }.apply()
         }
         return result
     }

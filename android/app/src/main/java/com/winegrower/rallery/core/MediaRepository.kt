@@ -14,6 +14,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.TimeZone
 
 class MediaRepository(private val context: Context) {
     private val scanner = MediaScanner(context)
@@ -106,8 +107,14 @@ class MediaRepository(private val context: Context) {
         path
     }
 
+    /** A watched story is not offered again soon. */
+    suspend fun storySeen(id: String) = withContext(Dispatchers.IO) {
+        parseObject(NativeCore.storySeen(id, System.currentTimeMillis()))
+    }
+
     suspend fun stories() = withContext(Dispatchers.IO) {
-        tripNames.apply(parseStories(NativeCore.stories(System.currentTimeMillis())))
+        val now = System.currentTimeMillis()
+        tripNames.apply(parseStories(NativeCore.stories(now, TimeZone.getDefault().getOffset(now).toLong())))
     }
 
     suspend fun storyItems(ids: List<String>) = withContext(Dispatchers.IO) {

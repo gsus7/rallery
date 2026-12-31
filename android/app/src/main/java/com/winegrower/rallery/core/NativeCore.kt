@@ -24,7 +24,8 @@ object NativeCore {
     @JvmStatic external fun copyItem(id: String, destDir: String): String
     @JvmStatic external fun moveItem(id: String, destDir: String): String
     @JvmStatic external fun renameItem(id: String, newName: String): String
-    @JvmStatic external fun stories(nowMs: Long): String
+    @JvmStatic external fun stories(nowMs: Long, clockOffsetMs: Long): String
+    @JvmStatic external fun storySeen(id: String, nowMs: Long): String
     @JvmStatic external fun storyItems(idsJson: String): String
     @JvmStatic external fun audioFolders(): String
     @JvmStatic external fun setFolderStories(path: String, enabled: Boolean): String

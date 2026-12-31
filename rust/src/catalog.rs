@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicI64, Ordering};
+
+const DAY_MS: i64 = 86_400_000;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -57,6 +60,9 @@ pub struct MediaItem {
     /// Whether the system itself knows when this was taken; otherwise `taken` is only a guess.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dated: bool,
+    /// The time in the name of the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub named: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details: Option<Details>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -84,15 +90,30 @@ pub struct Details {
 impl MediaItem {
     /// Fills the gaps left by the system with what the file says.
     pub fn apply_details(&mut self) {
-        let Some(details) = &self.details else { return };
-        if !self.dated {
-            if let Some(taken) = details.taken {
-                self.taken = taken;
+        let told = self.details.as_ref().and_then(|d| d.taken);
+        // The system sometimes takes the day a file was copied or received for the day of the photo.
+        let wrong = |time: &i64| (time - self.taken).abs() > DAY_MS;
+        if let Some(time) = told {
+            if !self.dated || wrong(&time) {
+                self.taken = time;
             }
+        } else if let Some(time) = self.named.filter(|t| self.dated && self.taken_is_mtime() && wrong(t)) {
+            self.taken = time;
         }
+        let Some(details) = &self.details else { return };
         if self.lat.is_none() || self.lon.is_none() {
             (self.lat, self.lon) = (details.lat, details.lon);
         }
+    }
+
+    fn taken_is_mtime(&self) -> bool {
+        (self.taken - self.mtime).abs() < 2000
+    }
+
+    /// Whether `taken` is known to be the day of the photo, and not of its copying, saving or sending.
+    pub fn knows_day(&self) -> bool {
+        self.details.as_ref().is_some_and(|d| d.taken.is_some())
+            || (!is_received(self) && (self.named.is_some() || (self.dated && !self.taken_is_mtime())))
     }
 
     pub fn needs_details(&self, with_place: bool) -> bool {
@@ -198,6 +219,7 @@ impl Catalog {
             if item.original_path.is_empty() {
                 item.original_path = item.path.clone();
             }
+            item.apply_details();
             fresh.push(item);
         }
 
@@ -501,10 +523,20 @@ fn date_label(ms: i64) -> String {
     format!("{d:02}.{m:02}.{y} {} {y}", month_name_ru(m))
 }
 
+/// How far the clock of the phone is ahead of UTC. A photo taken after midnight belongs to the new day.
+static CLOCK_OFFSET_MS: AtomicI64 = AtomicI64::new(0);
+
+pub fn set_clock_offset(ms: i64) {
+    CLOCK_OFFSET_MS.store(ms, Ordering::Relaxed);
+}
+
+/// Days since 1970 by the clock of the phone.
+pub fn local_day(ms: i64) -> i64 {
+    (ms + CLOCK_OFFSET_MS.load(Ordering::Relaxed)).div_euclid(DAY_MS)
+}
+
 pub fn ymd(ms: i64) -> (i32, u32, u32) {
-    let secs = if ms > 10_000_000_000 { ms / 1000 } else { ms };
-    let days = secs.div_euclid(86_400);
-    civil_from_days(days)
+    civil_from_days(local_day(ms))
 }
 
 pub fn civil_from_days(days: i64) -> (i32, u32, u32) {
@@ -537,6 +569,12 @@ pub fn month_name_ru(month: u32) -> &'static str {
         12 => "декабрь",
         _ => "месяц",
     }
+}
+
+/// Messengers write the day of sending into names and remove the real one from the file.
+fn is_received(item: &MediaItem) -> bool {
+    let path = item.path.to_lowercase();
+    ["whatsapp", "telegram", "viber", "-wa0", "/fb_img", "/mmexport", "/received_"].iter().any(|mark| path.contains(mark))
 }
 
 pub fn is_screenshot(item: &MediaItem) -> bool {

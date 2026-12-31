@@ -220,6 +220,23 @@ impl Store {
         Ok(())
     }
 
+    /// When each story was watched. Not worth an error: at worst some are offered again.
+    pub fn load_seen(&self) -> HashMap<String, i64> {
+        self.conn
+            .query_row("SELECT value FROM meta WHERE key='stories_seen'", [], |r| r.get::<_, String>(0))
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_seen(&self, seen: &HashMap<String, i64>) -> Result<(), String> {
+        let raw = serde_json::to_string(seen).map_err(text)?;
+        self.conn
+            .execute("INSERT OR REPLACE INTO meta(key, value) VALUES('stories_seen', ?1)", [raw])
+            .map_err(text)?;
+        Ok(())
+    }
+
     /// When trash auto-cleaning first became available here: files trashed earlier are counted from then.
     pub fn trash_epoch(&self, now: i64) -> Result<i64, String> {
         self.conn

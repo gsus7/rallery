@@ -109,6 +109,8 @@ fun StoryPlayerScreen(vm: AppViewModel, story: StoryItem) {
     // Stays underneath until the new page has fully appeared, so there is never a black gap.
     var leaving by remember { mutableStateOf<Slide?>(null) }
     var forward by remember { mutableStateOf(true) }
+    // A touch stops the page at once, but the sound only when it lasts: a tap that turns the page must not cut the music.
+    var held by remember { mutableStateOf(false) }
     var paused by remember { mutableStateOf(false) }
     var progress by remember { mutableFloatStateOf(0f) }
 
@@ -141,6 +143,10 @@ fun StoryPlayerScreen(vm: AppViewModel, story: StoryItem) {
     DisposableEffect(music) { onDispose { music?.release() } }
     LaunchedEffect(music, paused, visible) { music?.playWhenReady = !paused && visible }
 
+    // Half of it is enough: whoever leaves then has seen what it is about. A slideshow is no story.
+    val seen = items.isNotEmpty() && (wanted + 1) * 2 >= items.size && story.id != "slideshow"
+    LaunchedEffect(seen) { if (seen) vm.storySeen(story) }
+
     LaunchedEffect(wanted, items) {
         if (items.isEmpty()) return@LaunchedEffect
         val slide = loader.load(wanted)
@@ -161,7 +167,7 @@ fun StoryPlayerScreen(vm: AppViewModel, story: StoryItem) {
         var last = withFrameMillis { it }
         while (played < length) {
             val now = withFrameMillis { it }
-            if (!paused && visible) played += now - last
+            if (!held && visible) played += now - last
             last = now
             progress = played / length.toFloat()
         }
@@ -173,11 +179,12 @@ fun StoryPlayerScreen(vm: AppViewModel, story: StoryItem) {
             detectTapGestures(
                 // Holding a finger stops the story, like everywhere else.
                 onPress = {
-                    paused = true
+                    held = true
                     tryAwaitRelease()
+                    held = false
                     paused = false
                 },
-                onLongPress = {},
+                onLongPress = { paused = true },
                 onTap = { step(if (it.x < size.width / 3f) -1 else 1) },
             )
         },

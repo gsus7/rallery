@@ -8,7 +8,7 @@ use crate::store::{self, Store};
 use crate::stories;
 use crate::words::Words;
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -22,6 +22,8 @@ struct State {
     prefs: MusicPrefs,
     faces: FaceDb,
     trash_epoch: i64,
+    /// Watched stories and when that was.
+    seen: HashMap<String, i64>,
 }
 
 /// Files stay in the trash this long.
@@ -128,7 +130,9 @@ pub fn setup(data_dir: &str) -> ApiResult {
     let loaded = store::open(Path::new(data_dir))?;
     let count = loaded.catalog.items.len();
     let trash_epoch = loaded.store.trash_epoch(now_ms())?;
+    let seen = loaded.store.load_seen();
     *guard = Some(State {
+        seen,
         store: loaded.store,
         catalog: loaded.catalog,
         prefs: loaded.prefs,
@@ -396,11 +400,23 @@ pub fn rename_item(id: &str, new_name: &str) -> ApiResult {
     Ok(json!({ "ok": true, "path": dest.to_string_lossy() }))
 }
 
-pub fn stories(now_ms_arg: i64) -> ApiResult {
+/// `clock_offset` tells how far the clock of the phone is ahead of UTC.
+pub fn stories(now_ms_arg: i64, clock_offset: i64) -> ApiResult {
+    catalog::set_clock_offset(clock_offset);
     let guard = state_mut()?;
     let state = guard.as_ref().unwrap();
     let now = if now_ms_arg > 0 { now_ms_arg } else { now_ms() };
-    Ok(stories::generate(&state.catalog, &state.prefs, now))
+    Ok(stories::generate(&state.catalog, &state.prefs, &state.seen, now))
+}
+
+pub fn story_seen(id: &str, now: i64) -> ApiResult {
+    let mut guard = state_mut()?;
+    let state = guard.as_mut().unwrap();
+    // Nothing older matters any more: stories return earlier or never.
+    state.seen.retain(|_, at| now - *at < 400 * DAY_MS);
+    state.seen.insert(id.to_string(), now);
+    state.store.save_seen(&state.seen)?;
+    Ok(json!({ "ok": true }))
 }
 
 pub fn story_items(ids_json: &str) -> ApiResult {
@@ -926,7 +942,7 @@ mod tests {
         assert_eq!(pending(false), 2);
         let taken = 1_500_000_000_000i64;
         assert_eq!(save_details(&read("image:1", first, false, taken)).unwrap()["changed"], 1);
-        // The system's own date wins; only the place is taken from the file.
+        // The date in the file wins over a very different one from the system.
         save_details(&read("image:2", 9, true, taken)).unwrap();
         assert_eq!((pending(false), pending(true)), (0, 1));
         save_details(&read("image:1", first, true, taken)).unwrap();
@@ -934,7 +950,7 @@ mod tests {
             assert_eq!(ingest_catalog(&scan(first)).unwrap()["changed"], 0);
             assert_eq!((item("image:1").unwrap()["taken"].clone(), pending(true)), (json!(taken), 0));
             let second = item("image:2").unwrap();
-            assert_eq!((&second["taken"], &second["lat"]), (&json!(1_600_000_000_000i64), &json!(55.5)));
+            assert_eq!((&second["taken"], &second["lat"]), (&json!(taken), &json!(55.5)));
             start(&dir);
         }
         // An edited file is read again, and until then its old details do not count.

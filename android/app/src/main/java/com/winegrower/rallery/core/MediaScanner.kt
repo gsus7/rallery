@@ -68,6 +68,7 @@ class MediaScanner(private val context: Context) {
                         // A date inside the file, read later, wins over the name; the last resort is mtime.
                         taken = if (taken > 0) taken else dateFromName(name, mtime) ?: 0,
                         dated = taken > 0,
+                        named = dateFromName(name, mtime),
                         width = c.int(MediaStore.Images.Media.WIDTH),
                         height = c.int(MediaStore.Images.Media.HEIGHT),
                         duration = 0,
@@ -121,6 +122,7 @@ class MediaScanner(private val context: Context) {
                         // A date inside the file, read later, wins over the name; the last resort is mtime.
                         taken = if (taken > 0) taken else dateFromName(name, mtime) ?: 0,
                         dated = taken > 0,
+                        named = dateFromName(name, mtime),
                         width = c.int(MediaStore.Video.Media.WIDTH),
                         height = c.int(MediaStore.Video.Media.HEIGHT),
                         duration = c.lng(MediaStore.Video.Media.DURATION),
@@ -291,6 +293,7 @@ class MediaScanner(private val context: Context) {
         bucket: String,
         bucketPath: String,
         dated: Boolean = false,
+        named: Long? = null,
     ): JSONObject = JSONObject()
         .put("id", id)
         .put("mediaId", mediaId)
@@ -313,6 +316,7 @@ class MediaScanner(private val context: Context) {
         .put("hidden", false)
         .put("trashed", false)
         .put("dated", dated)
+        .put("named", named)
 
     private fun android.database.Cursor.str(col: String): String? {
         val i = getColumnIndex(col)

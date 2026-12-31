@@ -1,40 +1,84 @@
 //! Deterministic local story recipes over catalog metadata.
 
 use crate::catalog::{
-    is_screenshot, is_tiny, month_name_ru, ymd, Catalog, MediaItem,
+    is_screenshot, is_tiny, local_day, month_name_ru, ymd, Catalog, MediaItem,
 };
 use crate::prefs::MusicPrefs;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-pub fn generate(catalog: &Catalog, prefs: &MusicPrefs, now_ms: i64) -> Value {
+/// At most this many are offered at once.
+const SHELF: usize = 8;
+/// A story that does not depend on the date may be offered again after this time.
+const REST_MS: i64 = 90 * DAY_MS;
+
+/// A story before its photos are picked.
+struct Plan<'a> {
+    id: String,
+    title: String,
+    items: Vec<&'a MediaItem>,
+    /// Photos are picked evenly from the groups with the same key.
+    key: fn(&MediaItem) -> i32,
+    cap: usize,
+    /// For trips: the month and year.
+    when: Option<String>,
+}
+
+impl<'a> Plan<'a> {
+    fn new(id: String, title: String, items: Vec<&'a MediaItem>, key: fn(&MediaItem) -> i32, cap: usize) -> Self {
+        Plan { id, title, items, key, cap, when: None }
+    }
+
+    fn build(&self, music: &[(String, String)]) -> Option<Value> {
+        let picked = spread_by_key(&self.items, self.key, self.cap);
+        let places: Vec<_> = picked.iter().map(|i| json!([i.lat, i.lon])).collect();
+        let mut story = story_json(&self.id, &self.title, picked, music)?;
+        if let Some(when) = &self.when {
+            // The app knows the towns and puts a name in place of "Поездка".
+            story["when"] = json!(when);
+            story["places"] = json!(places);
+        }
+        Some(story)
+    }
+}
+
+fn by_year(item: &MediaItem) -> i32 {
+    ymd(item.taken).0
+}
+
+fn by_month(item: &MediaItem) -> i32 {
+    ymd(item.taken).1 as i32
+}
+
+fn by_day(item: &MediaItem) -> i32 {
+    local_day(item.taken) as i32
+}
+
+/// Stories for today first, then some about the past that change from day to day.
+/// `seen` tells when a story was watched: it makes room for another one.
+pub fn generate(catalog: &Catalog, prefs: &MusicPrefs, seen: &HashMap<String, i64>, now_ms: i64) -> Value {
     let pool: Vec<&MediaItem> = catalog
         .items
         .iter()
         .filter(|i| !i.trashed && !i.hidden)
         .filter(|i| i.kind == "image" || i.kind == "video")
+        // Without a real date a photo would turn up in the wrong month.
+        .filter(|i| i.knows_day() && i.taken <= now_ms + DAY_MS)
         .filter(|i| !is_screenshot(i) && !is_tiny(i))
         .filter(|i| !i.path.to_lowercase().contains("/."))
         .collect();
+    let (mut today, mut past) = (todays(&pool, now_ms), memories(&pool, now_ms));
+    let (new_trips, old_trips): (Vec<_>, Vec<_>) =
+        trips(&pool).into_iter().partition(|t| t.items.last().is_some_and(|i| now_ms - i.taken < 45 * DAY_MS));
+    today.extend(new_trips);
+    past.extend(old_trips);
 
+    today.retain(|p| p.items.len() >= 3 && !seen.contains_key(&p.id));
+    past.retain(|p| seen.get(&p.id).is_none_or(|at| now_ms - at >= REST_MS));
+    let day = local_day(now_ms);
+    past.sort_by_cached_key(|p| hash(&format!("{day} {}", p.id)));
     let music = allowed_music(catalog, prefs);
-    let (ny, nm, nd) = ymd(now_ms);
-    let mut stories = Vec::new();
-
-    if let Some(story) = on_this_day(&pool, ny, nm, nd, &music) {
-        stories.push(story);
-    }
-    if let Some(story) = month_story(&pool, ny, nm, &music) {
-        stories.push(story);
-    }
-    if let Some(story) = year_story(&pool, ny, &music) {
-        stories.push(story);
-    }
-    if let Some(story) = recent_story(&pool, now_ms, &music) {
-        stories.push(story);
-    }
-    stories.extend(trip_stories(&pool, &music));
-
+    let stories: Vec<Value> = today.iter().chain(&past).filter_map(|p| p.build(&music)).take(SHELF).collect();
     json!({ "stories": stories })
 }
 
@@ -55,16 +99,21 @@ fn allowed_music(catalog: &Catalog, prefs: &MusicPrefs) -> Vec<(String, String)>
         .collect()
 }
 
+fn hash(text: &str) -> u64 {
+    let mut h: u64 = 1469598103934665603;
+    for b in text.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(1099511628211);
+    }
+    // The last letters alone would hardly change the order.
+    h ^ (h >> 32)
+}
+
 fn pick_music(story_id: &str, music: &[(String, String)]) -> Option<(String, String)> {
     if music.is_empty() {
         return None;
     }
-    let mut h: u64 = 1469598103934665603;
-    for b in story_id.as_bytes() {
-        h ^= *b as u64;
-        h = h.wrapping_mul(1099511628211);
-    }
-    let idx = (h as usize) % music.len();
+    let idx = (hash(story_id) as usize) % music.len();
     Some(music[idx].clone())
 }
 
@@ -131,77 +180,94 @@ fn quality(item: &MediaItem) -> i64 {
     fav + pixels + video + item.size as i64 / 1024
 }
 
-fn on_this_day(pool: &[&MediaItem], year: i32, month: u32, day: u32, music: &[(String, String)]) -> Option<Value> {
-    let matched: Vec<&MediaItem> = pool
-        .iter()
-        .copied()
-        .filter(|i| {
-            let (y, m, d) = ymd(i.taken);
-            m == month && d == day && y < year
-        })
-        .collect();
-    let years: HashSet<i32> = matched.iter().map(|i| ymd(i.taken).0).collect();
-    if years.is_empty() {
-        return None;
-    }
-    let picked = spread_by_key(&matched, |i| ymd(i.taken).0, 24);
-    let n = year - years.iter().min().copied().unwrap_or(year);
-    let title = if n <= 1 {
-        "В этот день год назад".to_string()
-    } else {
-        format!("В этот день {n} лет назад")
+fn years_ago(n: i32) -> String {
+    let word = match (n % 10, n % 100) {
+        (_, 11..=14) => "лет",
+        (1, _) => "год",
+        (2..=4, _) => "года",
+        _ => "лет",
     };
-    story_json(&format!("on-this-day-{month:02}-{day:02}"), &title, picked, music)
+    if n == 1 { "год назад".into() } else { format!("{n} {word} назад") }
 }
 
-fn month_story(pool: &[&MediaItem], year: i32, month: u32, music: &[(String, String)]) -> Option<Value> {
-    let matched: Vec<&MediaItem> = pool
-        .iter()
-        .copied()
-        .filter(|i| {
-            let (y, m, _) = ymd(i.taken);
-            m == month && y <= year
-        })
-        .collect();
-    let picked = spread_by_key(&matched, |i| ymd(i.taken).0, 28);
-    let title = format!("Ваш {}", month_name_ru(month));
-    story_json(&format!("month-{year}-{month:02}"), &title, picked, music)
-}
-
-fn year_story(pool: &[&MediaItem], year: i32, music: &[(String, String)]) -> Option<Value> {
-    let target = year - 1;
-    let mut matched: Vec<&MediaItem> = pool
-        .iter()
-        .copied()
-        .filter(|i| ymd(i.taken).0 == target)
-        .collect();
-    if matched.len() < 3 {
-        matched = pool
-            .iter()
+/// Stories that belong to this very day, week, month or year.
+fn todays<'a>(pool: &[&'a MediaItem], now_ms: i64) -> Vec<Plan<'a>> {
+    let (year, month, day) = ymd(now_ms);
+    let pick = |wanted: &dyn Fn(i32, u32, u32) -> bool| -> Vec<&'a MediaItem> {
+        pool.iter()
             .copied()
-            .filter(|i| ymd(i.taken).0 == year)
-            .collect();
-        let picked = spread_by_key(&matched, |i| ymd(i.taken).1 as i32, 36);
-        return story_json(&format!("year-{year}"), "Так проходит ваш год", picked, music);
-    }
-    let picked = spread_by_key(&matched, |i| ymd(i.taken).1 as i32, 36);
-    story_json(
-        &format!("year-{target}"),
-        &format!("Так прошёл ваш {target}"),
-        picked,
-        music,
-    )
+            .filter(|i| {
+                let (y, m, d) = ymd(i.taken);
+                wanted(y, m, d)
+            })
+            .collect()
+    };
+    let same_day = pick(&|y, m, d| m == month && d == day && y < year);
+    let years: HashSet<i32> = same_day.iter().map(|i| by_year(i)).collect();
+    let title = match (years.len(), years.iter().next()) {
+        (1, Some(y)) => format!("В этот день {}", years_ago(year - y)),
+        _ => "В этот день в прошлые годы".into(),
+    };
+    let today = local_day(now_ms);
+    let week = pool.iter().copied().filter(|i| (today - 6..=today).contains(&local_day(i.taken))).collect();
+    // The year is summed up when it ends, and in the months after that.
+    let ending = month == 12;
+    let summed = if ending { year } else { year - 1 };
+    vec![
+        Plan::new(format!("on-this-day-{year}-{month:02}-{day:02}"), title, same_day, by_year, 24),
+        Plan::new(format!("week-{}", today.div_euclid(7)), "На этой неделе".into(), week, by_day, 20),
+        Plan::new(
+            format!("month-{year}-{month:02}"),
+            format!("Ваш {}", month_name_ru(month)),
+            pick(&|_, m, _| m == month),
+            by_year,
+            28,
+        ),
+        Plan::new(
+            format!("year-{summed}"),
+            if ending { format!("Ваш {summed} год") } else { format!("Так прошёл ваш {summed}") },
+            pick(&|y, _, _| y == summed),
+            by_month,
+            36,
+        ),
+    ]
 }
 
-fn recent_story(pool: &[&MediaItem], now_ms: i64, music: &[(String, String)]) -> Option<Value> {
-    let week = 7 * 86_400_000;
-    let matched: Vec<&MediaItem> = pool
-        .iter()
-        .copied()
-        .filter(|i| now_ms.saturating_sub(i.taken) <= week && i.taken <= now_ms + 86_400_000)
-        .collect();
-    let picked = spread_by_key(&matched, |i| ymd(i.taken).2 as i32, 20);
-    story_json("recent-week", "На этой неделе", picked, music)
+/// Stories about earlier months and years, and favourites.
+fn memories<'a>(pool: &[&'a MediaItem], now_ms: i64) -> Vec<Plan<'a>> {
+    let (this_year, this_month, _) = ymd(now_ms);
+    let mut months: BTreeMap<(i32, u32), Vec<&MediaItem>> = BTreeMap::new();
+    let mut years: BTreeMap<i32, Vec<&MediaItem>> = BTreeMap::new();
+    let mut loved: BTreeMap<i32, Vec<&MediaItem>> = BTreeMap::new();
+    for item in pool {
+        let (y, m, _) = ymd(item.taken);
+        months.entry((y, m)).or_default().push(item);
+        years.entry(y).or_default().push(item);
+        if item.favorite {
+            loved.entry(y).or_default().push(item);
+        }
+    }
+    let mut out = Vec::new();
+    for ((y, m), items) in months {
+        // This month has its own story, with all the years in it.
+        if items.len() >= 8 && m != this_month {
+            let name = month_name_ru(m);
+            let title: String = name.chars().take(1).flat_map(char::to_uppercase).chain(name.chars().skip(1)).collect();
+            out.push(Plan::new(format!("past-{y}-{m:02}"), format!("{title} {y}"), items, by_day, 24));
+        }
+    }
+    for (y, items) in years {
+        // Last year has its own story among those for today.
+        if items.len() >= 12 && y < this_year - (this_month != 12) as i32 {
+            out.push(Plan::new(format!("year-{y}"), format!("Ваш {y} год"), items, by_month, 36));
+        }
+    }
+    for (y, items) in loved {
+        if items.len() >= 6 {
+            out.push(Plan::new(format!("loved-{y}"), format!("Любимое, {y}"), items, by_month, 24));
+        }
+    }
+    out
 }
 
 const DAY_MS: i64 = 86_400_000;
@@ -209,8 +275,9 @@ const AWAY_KM: f64 = 50.0;
 /// Photos of one trip are never further apart than this.
 const TRIP_GAP_MS: i64 = 3 * DAY_MS;
 
-fn trip_stories(pool: &[&MediaItem], music: &[(String, String)]) -> Vec<Value> {
-    let mut placed: Vec<(&MediaItem, (f64, f64))> = pool
+/// Journeys away from home, the newest first.
+fn trips<'a>(pool: &[&'a MediaItem]) -> Vec<Plan<'a>> {
+    let mut placed: Vec<(&'a MediaItem, (f64, f64))> = pool
         .iter()
         .filter_map(|i| Some((*i, (i.lat?, i.lon?))))
         .filter(|(_, (lat, lon))| lat.abs() >= 0.01 || lon.abs() >= 0.01)
@@ -219,7 +286,7 @@ fn trip_stories(pool: &[&MediaItem], music: &[(String, String)]) -> Vec<Value> {
     let home = home(&placed);
     let away = placed.into_iter().filter(|(_, place)| home.map_or(true, |h| distance_km(h, *place) > AWAY_KM));
 
-    let mut trips: Vec<Vec<&MediaItem>> = Vec::new();
+    let mut trips: Vec<Vec<&'a MediaItem>> = Vec::new();
     for (item, _) in away {
         match trips.last_mut() {
             Some(trip) if item.taken - trip[trip.len() - 1].taken <= TRIP_GAP_MS => trip.push(item),
@@ -227,20 +294,14 @@ fn trip_stories(pool: &[&MediaItem], music: &[(String, String)]) -> Vec<Value> {
         }
     }
     trips
-        .iter()
+        .into_iter()
         .rev()
         .filter(|trip| trip.len() >= 6)
-        .take(3)
-        .filter_map(|trip| {
+        .map(|trip| {
             let (y, m, d) = ymd(trip[0].taken);
-            let picked = spread_by_key(trip, |i| (i.taken / DAY_MS) as i32, 20);
-            // The app knows the towns and puts a name in place of "Поездка".
             let when = format!("{} {y}", month_name_ru(m));
-            let places: Vec<_> = picked.iter().map(|i| json!([i.lat, i.lon])).collect();
-            let mut story = story_json(&format!("trip-{y}-{m:02}-{d:02}"), &format!("Поездка, {when}"), picked, music)?;
-            story["when"] = json!(when);
-            story["places"] = json!(places);
-            Some(story)
+            let plan = Plan::new(format!("trip-{y}-{m:02}-{d:02}"), format!("Поездка, {when}"), trip, by_day, 20);
+            Plan { when: Some(when), ..plan }
         })
         .collect()
 }
@@ -306,6 +367,7 @@ mod tests {
             original_path: String::new(),
             missing_since: 0,
             dated: false,
+            named: Some(taken),
             details: None,
             look: None,
             words: None,
@@ -324,7 +386,7 @@ mod tests {
         ];
         cat.rebuild_index();
         let now = 1_766_275_200_000; // ~2025-12-21
-        let v = generate(&cat, &MusicPrefs::default(), now);
+        let v = generate(&cat, &MusicPrefs::default(), &HashMap::new(), now);
         let stories = v["stories"].as_array().unwrap();
         assert!(!stories.is_empty());
     }
@@ -346,7 +408,7 @@ mod tests {
         cat.rebuild_index();
         let trips = |cat: &Catalog| -> Vec<Value> {
             let pool: Vec<&MediaItem> = cat.items.iter().collect();
-            trip_stories(&pool, &[])
+            super::trips(&pool).iter().filter_map(|t| t.build(&[])).collect()
         };
         let found = trips(&cat);
         assert_eq!(found.len(), 2);
@@ -356,5 +418,66 @@ mod tests {
         // Only one short stay is known: that is a trip, not a home.
         cat.items.retain(|i| i.id.starts_with("first"));
         assert_eq!(trips(&cat).len(), 1);
+    }
+
+    fn shelf(cat: &Catalog, seen: &HashMap<String, i64>, now: i64) -> Vec<(String, String)> {
+        let text = |v: &Value| v.as_str().unwrap().to_string();
+        let made = generate(cat, &MusicPrefs::default(), seen, now);
+        made["stories"].as_array().unwrap().iter().map(|s| (text(&s["id"]), text(&s["title"]))).collect()
+    }
+
+    /// Two photos on every fifth day of three years.
+    fn three_years(now: i64) -> Catalog {
+        let mut cat = Catalog::default();
+        cat.items = (0..440).map(|n| img(&format!("p{n}"), now - (n / 2) * 5 * DAY_MS - n % 2 * 1000)).collect();
+        cat.rebuild_index();
+        cat
+    }
+
+    #[test]
+    fn a_watched_story_makes_room_for_another() {
+        let now = 1_766_275_200_000; // 21 December 2025
+        let cat = three_years(now);
+        let mut seen = HashMap::new();
+        let first = shelf(&cat, &seen, now);
+        assert_eq!(first.len(), SHELF);
+        assert_eq!(first[0].1, "В этот день в прошлые годы");
+        assert_eq!(first[2].1, "Ваш декабрь");
+        let mut watched = 0;
+        while let Some((id, _)) = shelf(&cat, &seen, now).first() {
+            assert!(seen.insert(id.clone(), now).is_none(), "{id} came back");
+            watched += 1;
+        }
+        assert!(watched > 30, "{watched}");
+        // Months later the old ones may return, but not those for a day that is over.
+        let again = shelf(&cat, &seen, now + REST_MS);
+        assert_eq!(again.len(), SHELF);
+        assert!(!again.iter().any(|(id, _)| id == "month-2025-12"));
+        // Another day brings another choice.
+        assert_ne!(shelf(&cat, &HashMap::new(), now + DAY_MS)[3..], first[3..]);
+    }
+
+    #[test]
+    fn guessed_dates_stay_out() {
+        let now = 1_766_275_200_000;
+        let mut cat = three_years(now);
+        // Copied to this phone in December, taken who knows when.
+        for item in &mut cat.items {
+            item.named = None;
+            (item.taken, item.mtime) = (now, now);
+        }
+        assert!(shelf(&cat, &HashMap::new(), now).is_empty());
+        for item in &mut cat.items {
+            item.named = Some(now);
+            item.path = format!("/sdcard/Pictures/Telegram/{}", item.name);
+        }
+        assert!(shelf(&cat, &HashMap::new(), now).is_empty());
+    }
+
+    #[test]
+    fn years_are_counted_in_russian() {
+        for (n, text) in [(1, "год назад"), (2, "2 года назад"), (5, "5 лет назад"), (11, "11 лет назад"), (21, "21 год назад")] {
+            assert_eq!(years_ago(n), text);
+        }
     }
 }

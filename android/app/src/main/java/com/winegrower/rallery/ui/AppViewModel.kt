@@ -219,6 +219,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Takes a watched story off the shelf, so that another one can take its place. */
+    fun storySeen(story: StoryItem) {
+        viewModelScope.launch {
+            runCatching {
+                repo.storySeen(story.id)
+                stories = repo.stories()
+            }.onFailure { Log.w("AppViewModel", "Marking a story failed", it) }
+        }
+    }
+
     fun collageFor(screen: Screen.Collage): CollageSession =
         collage?.takeIf { it.first === screen }?.second ?: CollageSession(screen.items).also { collage = screen to it }
 
@@ -329,6 +339,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun setForeground(value: Boolean) {
         foreground = value
         if (value && libraryDirty) scheduleScan()
+        // A new day has its own stories.
+        if (value && stories.isNotEmpty()) viewModelScope.launch { stories = runCatching { repo.stories() }.getOrDefault(stories) }
     }
 
     private fun onLibraryChanged() {

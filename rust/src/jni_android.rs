@@ -222,8 +222,20 @@ pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_stories<'l>(
     mut env: JNIEnv<'l>,
     _class: JClass<'l>,
     now_ms: jlong,
+    clock_offset: jlong,
 ) -> jstring {
-    ret(&mut env, api::run(|| api::stories(now_ms)))
+    ret(&mut env, api::run(|| api::stories(now_ms, clock_offset)))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_storySeen<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    id: JString<'l>,
+    now_ms: jlong,
+) -> jstring {
+    let id = arg(&mut env, &id);
+    ret(&mut env, api::run(|| api::story_seen(&id, now_ms)))
 }
 
 #[no_mangle]
