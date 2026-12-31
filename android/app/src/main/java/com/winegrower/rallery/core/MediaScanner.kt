@@ -153,6 +153,7 @@ class MediaScanner(private val context: Context) {
             MediaStore.Audio.Media.ALBUM,
             MediaStore.Audio.Media.ARTIST,
             MediaStore.Audio.Media.TITLE,
+            MediaStore.Audio.Media.TRACK,
         )
         context.contentResolver.query(uri, proj, null, null, null)?.use { c ->
             val idI = c.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
@@ -182,11 +183,18 @@ class MediaScanner(private val context: Context) {
                         lon = null,
                         bucket = parent?.name ?: c.str(MediaStore.Audio.Media.ALBUM).orEmpty(),
                         bucketPath = parent?.absolutePath.orEmpty(),
-                    ),
+                    )
+                        .put("artist", c.tag(MediaStore.Audio.Media.ARTIST))
+                        .put("album", c.tag(MediaStore.Audio.Media.ALBUM))
+                        .put("track", c.lng(MediaStore.Audio.Media.TRACK)),
                 )
             }
         }
     }
+
+    /** The system writes "<unknown>" where a file has no tag. */
+    private fun android.database.Cursor.tag(col: String): String =
+        str(col)?.trim().orEmpty().takeIf { it != MediaStore.UNKNOWN_STRING }.orEmpty()
 
     private fun queryDocuments(out: JSONArray, seen: MutableSet<String>) {
         val uri = MediaStore.Files.getContentUri("external")

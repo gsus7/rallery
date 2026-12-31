@@ -1,6 +1,7 @@
 package com.winegrower.rallery.ui
 
 import android.app.Application
+import android.content.Context
 import android.database.ContentObserver
 import android.graphics.Bitmap
 import android.net.Uri
@@ -18,6 +19,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.winegrower.rallery.audio.MusicPlayer
 import com.winegrower.rallery.core.FolderItem
+import com.winegrower.rallery.core.GroupBy
 import com.winegrower.rallery.core.MediaItem
 import com.winegrower.rallery.core.MediaRepository
 import com.winegrower.rallery.core.PersonItem
@@ -61,7 +63,9 @@ sealed interface Screen {
     data object People : Screen
     data object Hidden : Screen
     data object Favorites : Screen
-    data class Folder(val kind: String, val path: String, val name: String) : Screen
+    data class DocumentFolder(val path: String, val name: String) : Screen
+    /** The music of one artist, album or folder. */
+    data class Tracks(val by: GroupBy, val key: String, val title: String) : Screen
     data class Viewer(val ids: List<String>, val index: Int) : Screen
     data class Story(val story: StoryItem) : Screen
     data class Document(val item: MediaItem) : Screen
@@ -105,6 +109,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var videos by mutableStateOf<List<MediaItem>>(emptyList())
         private set
     var documents by mutableStateOf<List<MediaItem>>(emptyList())
+        private set
+    private val ui = app.getSharedPreferences("ui", Context.MODE_PRIVATE)
+    /** Paths of the documents opened last, the latest first. */
+    var recentDocuments by mutableStateOf(ui.getString("recent_documents", "").orEmpty().split('\n').filter { it.isNotEmpty() })
         private set
     var audio by mutableStateOf<List<MediaItem>>(emptyList())
         private set
@@ -179,12 +187,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun selectTab(screen: Screen) {
         stack = emptyList()
         tab = screen
-        // These tabs have no search field, so a leftover search would thin out their lists unnoticed.
-        if ((screen == Screen.Audio || screen == Screen.Trash) && query.isNotEmpty()) search("")
     }
 
     fun open(screen: Screen) {
+        if (screen is Screen.Document) rememberDocument(screen.item.path)
         stack = stack + StackEntry(nextEntryId++, screen)
+    }
+
+    private fun rememberDocument(path: String) {
+        recentDocuments = (listOf(path) + (recentDocuments - path)).take(30)
+        ui.edit().putString("recent_documents", recentDocuments.joinToString("\n")).apply()
     }
 
     fun back(): Boolean {
@@ -417,8 +429,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val towns = repo.townsIn(query)
         photos = repo.list("image", query, towns).items
         videos = repo.list("video", query, towns).items
-        documents = repo.list("document", query).items
-        audio = repo.list("audio", query).items
+        // Their screens search by themselves.
+        documents = repo.list("document", "").items
+        audio = repo.list("audio", "").items
         stories = runCatching { repo.stories() }.getOrDefault(emptyList())
         showPeople(runCatching { repo.people() }.getOrDefault(emptyList()))
         audioFolders = runCatching { repo.audioFolders() }.getOrDefault(emptyList())

@@ -32,6 +32,11 @@ data class MediaItem(
     val chosen: Boolean = false,
     /** The date comes from the shots before and after. */
     val inferred: Boolean = false,
+    /** For music, as its tags say; empty if they do not. */
+    val artist: String = "",
+    val album: String = "",
+    /** Its place in the album. */
+    val track: Int = 0,
 )
 
 data class FolderItem(
@@ -101,6 +106,9 @@ fun JSONObject.toMediaItem(): MediaItem = MediaItem(
     daysLeft = optInt("daysLeft"),
     chosen = optBoolean("chosen"),
     inferred = optBoolean("inferred"),
+    artist = optStringOrEmpty("artist"),
+    album = optStringOrEmpty("album"),
+    track = optInt("track"),
 )
 
 fun parseObject(raw: String): JSONObject {

@@ -59,12 +59,12 @@ import androidx.media3.common.Player
 import coil.compose.AsyncImage
 import com.winegrower.rallery.audio.MusicPlayer
 import com.winegrower.rallery.audio.Track
+import com.winegrower.rallery.core.clock
 import com.winegrower.rallery.ui.AppViewModel
 import com.winegrower.rallery.ui.Screen
 import com.winegrower.rallery.ui.theme.Palette
 import kotlinx.coroutines.delay
 import java.nio.ByteBuffer
-import java.util.Locale
 
 /** Follows the playback position while the caller is on the screen. */
 @Composable
@@ -96,7 +96,7 @@ fun MiniPlayer(vm: AppViewModel, modifier: Modifier = Modifier) {
             Cover(state.cover, 40.dp)
             Column(Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 8.dp)) {
                 Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(track.folder, maxLines = 1, color = Palette.sand, style = MaterialTheme.typography.bodySmall)
+                Text(track.about, maxLines = 1, color = Palette.sand, style = MaterialTheme.typography.bodySmall)
             }
             PlayButton(vm.music)
             IconButton(enabled = state.hasNext, onClick = vm.music::next) { Icon(Icons.Filled.SkipNext, "Следующий трек") }
@@ -153,7 +153,7 @@ private fun Controls(music: MusicPlayer, track: Track, coverSize: Dp, modifier: 
     Column(modifier.verticalScroll(rememberScrollState()).padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Cover(state.cover, coverSize)
         Text(track.title, Modifier.padding(top = 16.dp), style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        Text(track.folder, color = Palette.sand, maxLines = 1)
+        Text(track.about, color = Palette.sand, maxLines = 1)
         SeekBar(music)
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceEvenly, Alignment.CenterVertically) {
             IconButton(onClick = music::toggleShuffle) {
@@ -185,13 +185,13 @@ private fun Queue(music: MusicPlayer, modifier: Modifier) {
     val list = rememberLazyListState(state.current.coerceAtLeast(0))
     LazyColumn(modifier.padding(top = 12.dp), list) {
         itemsIndexed(state.queue) { index, item ->
-            Text(
-                item.title,
-                Modifier.fillMaxWidth().clickable { music.jumpTo(index) }.padding(horizontal = 24.dp, vertical = 12.dp),
-                color = if (index == state.current) Palette.rust else Color.Unspecified,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(Modifier.fillMaxWidth().clickable { music.jumpTo(index) }.padding(start = 24.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(item.title, color = if (index == state.current) Palette.rust else Color.Unspecified, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(item.about, color = Palette.sand, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                }
+                IconButton(onClick = { music.remove(index) }) { Icon(Icons.Filled.Close, "Убрать из очереди", tint = Color.Gray) }
+            }
         }
     }
 }
@@ -215,14 +215,5 @@ private fun SeekBar(music: MusicPlayer) {
     Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
         Text(clock(held?.let { (it * duration).toLong() } ?: position), style = MaterialTheme.typography.bodySmall)
         Text(clock(duration), style = MaterialTheme.typography.bodySmall)
-    }
-}
-
-private fun clock(ms: Long): String {
-    val seconds = ms / 1000
-    return if (seconds < 3600) {
-        String.format(Locale.US, "%d:%02d", seconds / 60, seconds % 60)
-    } else {
-        String.format(Locale.US, "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
     }
 }

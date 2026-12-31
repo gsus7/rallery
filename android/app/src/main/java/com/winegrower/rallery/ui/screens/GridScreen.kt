@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -41,7 +40,6 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -88,7 +86,6 @@ fun GridScreen(
     title: String?,
     items: List<MediaItem>,
     showStories: Boolean,
-    documents: Boolean = false,
     selected: Set<String>? = null,
     onSelect: (String) -> Unit = {},
     onBack: (() -> Unit)? = null,
@@ -136,7 +133,7 @@ fun GridScreen(
                 value = vm.query,
                 onValueChange = { vm.search(it) },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-                placeholder = { Text(if (documents) "Имя, папка или дата" else if (showStories) "Текст на фото, город, дата, имя" else "Имя, папка, дата или город") },
+                placeholder = { Text(if (showStories) "Текст на фото, город, дата, имя" else "Имя, папка, дата или город") },
                 singleLine = true,
             )
         }
@@ -174,7 +171,7 @@ fun GridScreen(
             // Position of every date header, to name the place under the fast-scroll handle.
             val starts = remember(grouped) { grouped.runningFold(0) { at, (_, group) -> at + group.size + 1 }.dropLast(1) }
             Box(Modifier.fillMaxSize()) {
-                LazyVerticalGrid(columns = GridCells.Adaptive(if (documents) 140.dp else 108.dp), state = gridState, modifier = Modifier.fillMaxSize()) {
+                LazyVerticalGrid(columns = GridCells.Adaptive(108.dp), state = gridState, modifier = Modifier.fillMaxSize()) {
                     grouped.forEach { (day, group) ->
                         item(span = { GridItemSpan(maxLineSpan) }) {
                             val dayIds = remember(group) { group.map { it.id }.toSet() }
@@ -199,7 +196,7 @@ fun GridScreen(
                                         onClick = {
                                             if (marked != null) toggle(item.id)
                                             else if (item.kind == "document") vm.open(Screen.Document(item))
-                                            else if (item.kind == "audio") vm.music.play(item, items)
+                                            else if (item.kind == "audio") vm.music.play(item, items.filter { it.kind == "audio" })
                                             else vm.open(Screen.Viewer(ids, ids.indexOf(item.id).coerceAtLeast(0)))
                                         },
                                         onLongClick = { toggle(item.id) },
@@ -248,7 +245,7 @@ private fun MoreMenu(vm: AppViewModel) {
 }
 
 @Composable
-private fun SelectionBar(vm: AppViewModel, items: List<MediaItem>, picked: Set<String>, close: () -> Unit) {
+fun SelectionBar(vm: AppViewModel, items: List<MediaItem>, picked: Set<String>, close: () -> Unit) {
     val context = LocalContext.current
     val chosen = remember(items, picked) { items.filter { it.id in picked } }
     val favorite = chosen.any { !it.favorite }

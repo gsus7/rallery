@@ -318,7 +318,7 @@ private fun InfoDialog(item: MediaItem, onClose: () -> Unit) {
 }
 
 @Composable
-private fun RenameDialog(current: String, onClose: () -> Unit, onOk: (String) -> Unit) {
+fun RenameDialog(current: String, onClose: () -> Unit, onOk: (String) -> Unit) {
     var name by remember { mutableStateOf(current) }
     AlertDialog(
         onDismissRequest = onClose,

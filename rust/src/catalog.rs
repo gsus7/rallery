@@ -44,6 +44,14 @@ pub struct MediaItem {
     pub bucket: String,
     #[serde(default)]
     pub bucket_path: String,
+    /// For music, as its tags say.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub artist: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub album: String,
+    /// Its place in the album.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub track: i64,
     #[serde(default)]
     pub favorite: bool,
     #[serde(default)]
@@ -538,6 +546,9 @@ pub fn item_json(item: &MediaItem) -> Value {
     put("durationMs", item.duration_ms != 0, item.duration_ms.into());
     put("lat", item.lat.is_some(), item.lat.into());
     put("lon", item.lon.is_some(), item.lon.into());
+    put("artist", !item.artist.is_empty(), item.artist.as_str().into());
+    put("album", !item.album.is_empty(), item.album.as_str().into());
+    put("track", item.track != 0, item.track.into());
     put("favorite", item.favorite, true.into());
     put("hidden", item.hidden, true.into());
     put("trashed", item.trashed, true.into());

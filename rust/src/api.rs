@@ -1056,6 +1056,24 @@ mod tests {
     }
 
     #[test]
+    fn music_keeps_its_tags() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp();
+        start(&dir);
+        let file = json!({"id": "audio:1", "path": "/m/1.mp3", "name": "Song", "kind": "audio"});
+        ingest_catalog(&json!({ "items": [file.clone()] }).to_string()).unwrap();
+        assert_eq!(item("audio:1").unwrap()["artist"], Value::Null);
+        // A library saved by an older version gets the tags with the next scan.
+        let mut tagged = file;
+        (tagged["artist"], tagged["album"], tagged["track"]) = ("Кино".into(), "Ночь".into(), 3.into());
+        assert_eq!(ingest_catalog(&json!({ "items": [tagged] }).to_string()).unwrap()["changed"], 1);
+        start(&dir);
+        let read = item("audio:1").unwrap();
+        assert_eq!((&read["artist"], &read["album"], &read["track"]), (&json!("Кино"), &json!("Ночь"), &json!(3)));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn shots_between_two_of_one_day_are_dated() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let dir = temp();

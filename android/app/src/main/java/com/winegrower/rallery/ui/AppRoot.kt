@@ -55,6 +55,7 @@ import com.winegrower.rallery.ui.screens.AudioScreen
 import com.winegrower.rallery.ui.screens.DocumentScreen
 import com.winegrower.rallery.ui.screens.CollageScreen
 import com.winegrower.rallery.ui.screens.CutOutScreen
+import com.winegrower.rallery.ui.screens.DocumentsScreen
 import com.winegrower.rallery.ui.screens.EditorScreen
 import com.winegrower.rallery.ui.screens.EqualizerScreen
 import com.winegrower.rallery.ui.screens.GridScreen
@@ -65,6 +66,7 @@ import com.winegrower.rallery.ui.screens.PersonScreen
 import com.winegrower.rallery.ui.screens.PlayerScreen
 import com.winegrower.rallery.ui.screens.SimilarScreen
 import com.winegrower.rallery.ui.screens.StoryPlayerScreen
+import com.winegrower.rallery.ui.screens.TracksScreen
 import com.winegrower.rallery.ui.screens.TrashScreen
 import com.winegrower.rallery.ui.screens.ViewerScreen
 
@@ -111,7 +113,8 @@ fun AppRoot(vm: AppViewModel = viewModel()) {
         }
         SnackbarHost(
             snack,
-            Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 80.dp),
+            // Above the tabs, and above the player, whose buttons it would cover.
+            Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = if (vm.music.state.track == null) 80.dp else 148.dp),
         )
     }
 }
@@ -171,18 +174,10 @@ private fun Overlay(vm: AppViewModel, screen: Screen) {
             }
             GridScreen(vm, screen.title, items, showStories = false, onBack = { vm.back() })
         }
-        is Screen.Folder -> {
-            val source = when (screen.kind) {
-                "image" -> vm.photos
-                "video" -> vm.videos
-                "document" -> vm.documents
-                else -> vm.audio
-            }
-            val items = remember(source, screen.path) { source.filter { it.bucketPath == screen.path } }
-            Column(Modifier.fillMaxSize()) {
-                Box(Modifier.weight(1f)) { GridScreen(vm, screen.name, items, showStories = false, onBack = { vm.back() }) }
-                if (screen.kind == "audio") MiniPlayer(vm, Modifier.navigationBarsPadding())
-            }
+        is Screen.DocumentFolder -> DocumentsScreen(vm, screen)
+        is Screen.Tracks -> Column(Modifier.fillMaxSize()) {
+            Box(Modifier.weight(1f)) { TracksScreen(vm, screen) }
+            MiniPlayer(vm, Modifier.navigationBarsPadding())
         }
         else -> {}
     }
@@ -198,7 +193,7 @@ private fun Tabs(vm: AppViewModel, saved: SaveableStateHolder) {
                     NavigationBarItem(vm.tab == Screen.Photos, { vm.selectTab(Screen.Photos) }, { Icon(Icons.Filled.Image, null) }, label = { Text("Фото") })
                     NavigationBarItem(vm.tab == Screen.Videos, { vm.selectTab(Screen.Videos) }, { Icon(Icons.Filled.Movie, null) }, label = { Text("Видео") })
                     NavigationBarItem(vm.tab == Screen.Documents, { vm.selectTab(Screen.Documents) }, { Icon(Icons.Filled.Description, null) }, label = { Text("Документы", softWrap = false, overflow = TextOverflow.Visible) })
-                    NavigationBarItem(vm.tab == Screen.Audio, { vm.selectTab(Screen.Audio) }, { Icon(Icons.Filled.AudioFile, null) }, label = { Text("Аудио") })
+                    NavigationBarItem(vm.tab == Screen.Audio, { vm.selectTab(Screen.Audio) }, { Icon(Icons.Filled.AudioFile, null) }, label = { Text("Музыка") })
                     NavigationBarItem(vm.tab == Screen.Trash, { vm.selectTab(Screen.Trash) }, { Icon(Icons.Filled.Delete, null) }, label = { Text("Корзина") })
                 }
             }
@@ -209,7 +204,7 @@ private fun Tabs(vm: AppViewModel, saved: SaveableStateHolder) {
                 when (vm.tab) {
                     Screen.Photos -> GridScreen(vm, "Фото", vm.photos, showStories = true)
                     Screen.Videos -> GridScreen(vm, "Видео", vm.videos, showStories = false)
-                    Screen.Documents -> GridScreen(vm, "Документы", vm.documents, showStories = false, documents = true)
+                    Screen.Documents -> DocumentsScreen(vm)
                     Screen.Audio -> AudioScreen(vm)
                     Screen.Trash -> TrashScreen(vm)
                     else -> GridScreen(vm, "Фото", vm.photos, showStories = true)

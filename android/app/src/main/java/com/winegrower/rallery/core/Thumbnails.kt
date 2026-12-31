@@ -2,6 +2,7 @@ package com.winegrower.rallery.core
 
 import android.content.Context
 import android.graphics.drawable.BitmapDrawable
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.util.Size
@@ -20,6 +21,7 @@ import coil.request.Options
 import coil.size.Precision
 import coil.size.Scale
 import kotlinx.coroutines.runInterruptible
+import okio.Buffer
 import okio.Path.Companion.toOkioPath
 import java.io.File
 import java.io.IOException
@@ -40,9 +42,14 @@ class MediaThumbFetcher(private val data: MediaThumb, private val options: Optio
                 // Not flagged as sampled: a system thumbnail may be smaller than THUMB_PX, and Coil
                 // would then reject the cached copy and fetch it again every time.
                 return DrawableResult(BitmapDrawable(options.context.resources, bitmap), false, DataSource.DISK)
-            } catch (_: IOException) {
+            } catch (e: IOException) {
+                if (data.mime.startsWith("audio/")) throw e
                 // No system thumbnail: decode the original below.
             }
+        }
+        if (data.mime.startsWith("audio/")) {
+            val cover = runInterruptible { embeddedCover(data.path) } ?: throw IOException("No cover")
+            return SourceResult(ImageSource(Buffer().write(cover), options.context), null, DataSource.DISK)
         }
         return SourceResult(ImageSource(File(data.path).toOkioPath()), data.mime, DataSource.DISK)
     }
@@ -50,6 +57,18 @@ class MediaThumbFetcher(private val data: MediaThumb, private val options: Optio
     class Factory : Fetcher.Factory<MediaThumb> {
         override fun create(data: MediaThumb, options: Options, imageLoader: ImageLoader): Fetcher =
             MediaThumbFetcher(data, options)
+    }
+}
+
+private fun embeddedCover(path: String): ByteArray? {
+    val retriever = MediaMetadataRetriever()
+    return try {
+        retriever.setDataSource(path)
+        retriever.embeddedPicture
+    } catch (e: RuntimeException) {
+        null
+    } finally {
+        retriever.release()
     }
 }
 

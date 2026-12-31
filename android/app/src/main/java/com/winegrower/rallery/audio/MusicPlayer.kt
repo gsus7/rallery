@@ -12,11 +12,14 @@ import androidx.compose.runtime.setValue
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.ShuffleOrder
 import com.winegrower.rallery.core.MediaItem
 import java.io.File
 import androidx.media3.common.MediaItem as Media3Item
 
-data class Track(val id: String, val title: String, val folder: String)
+/** [about] is the artist, or the folder if nobody knows. */
+data class Track(val id: String, val title: String, val about: String)
 
 /** What the player screens show. [current] is an index in [queue], or -1 when nothing is loaded. */
 data class MusicState(
@@ -33,6 +36,7 @@ data class MusicState(
 }
 
 /** The app's side of [AudioPlaybackService]. Music goes on when the app is closed and is found again on return. */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class MusicPlayer(private val context: Context, private val onError: () -> Unit) {
     var state by mutableStateOf(MusicState())
         private set
@@ -75,6 +79,38 @@ class MusicPlayer(private val context: Context, private val onError: () -> Unit)
         player.prepare()
         player.play()
     }
+
+    /** Plays all [tracks]. */
+    fun playAll(tracks: List<MediaItem>, shuffled: Boolean) = withPlayer { player ->
+        if (tracks.isEmpty()) return@withPlayer
+        player.shuffleModeEnabled = shuffled
+        player.setMediaItems(tracks.map(::media), if (shuffled) tracks.indices.random() else 0, 0)
+        player.prepare()
+        player.play()
+    }
+
+    /** Puts [tracks] after the current one, or at the end of the queue. */
+    fun enqueue(tracks: List<MediaItem>, next: Boolean) = withPlayer { player ->
+        if (player.mediaItemCount == 0) {
+            player.setMediaItems(tracks.map(::media))
+            player.prepare()
+            player.play()
+            return@withPlayer
+        }
+        val current = player.currentMediaItemIndex
+        val at = if (next) current + 1 else player.mediaItemCount
+        player.addMediaItems(at, tracks.map(::media))
+        // Shuffling would put them just anywhere.
+        val order = generateSequence(player.currentTimeline.getFirstWindowIndex(true).takeIf { it >= 0 }) { index ->
+            player.currentTimeline.getNextWindowIndex(index, Player.REPEAT_MODE_OFF, true).takeIf { it >= 0 }
+        }.toMutableList()
+        val added = (at until at + tracks.size).toList()
+        order.removeAll(added)
+        order.addAll(if (next) order.indexOf(current) + 1 else order.size, added)
+        (player as? ExoPlayer)?.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(order.toIntArray(), System.nanoTime()))
+    }
+
+    fun remove(index: Int) = withPlayer { if (index < it.mediaItemCount) it.removeMediaItem(index) }
 
     fun toggle() = withPlayer {
         if (it.playbackState == Player.STATE_ENDED) it.seekToDefaultPosition(0)
@@ -128,13 +164,13 @@ class MusicPlayer(private val context: Context, private val onError: () -> Unit)
     private fun media(item: MediaItem) = Media3Item.Builder()
         .setMediaId(item.id)
         .setUri(Uri.fromFile(File(item.path)))
-        .setMediaMetadata(MediaMetadata.Builder().setTitle(item.name).setAlbumTitle(item.bucket).build())
+        .setMediaMetadata(MediaMetadata.Builder().setTitle(item.name).setArtist(item.artist.ifEmpty { item.bucket }).setAlbumTitle(item.album).build())
         .build()
 
     private fun update(player: Player, queueChanged: Boolean) {
         val queue = if (!queueChanged) state.queue else List(player.mediaItemCount) { i ->
             val item = player.getMediaItemAt(i)
-            Track(item.mediaId, item.mediaMetadata.title?.toString().orEmpty(), item.mediaMetadata.albumTitle?.toString().orEmpty())
+            Track(item.mediaId, item.mediaMetadata.title?.toString().orEmpty(), item.mediaMetadata.artist?.toString().orEmpty())
         }
         state = MusicState(
             queue = queue,
