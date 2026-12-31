@@ -158,6 +158,38 @@ pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_deleteForever
     ret(&mut env, api::run(|| api::delete_forever(&ids)))
 }
 
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_setCaption<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    ids: JString<'l>,
+    caption: JString<'l>,
+) -> jstring {
+    let ids = arg(&mut env, &ids);
+    let caption = arg(&mut env, &caption);
+    ret(&mut env, api::run(|| api::set_caption(&ids, &caption)))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_forget<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    ids: JString<'l>,
+) -> jstring {
+    let ids = arg(&mut env, &ids);
+    ret(&mut env, api::run(|| api::forget(&ids)))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_adopt<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    payload: JString<'l>,
+) -> jstring {
+    let payload = arg(&mut env, &payload);
+    ret(&mut env, api::run(|| api::adopt(&payload)))
+}
+
 jni_str!(
     Java_com_winegrower_rallery_core_NativeCore_emptyTrash,
     api::empty_trash()

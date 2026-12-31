@@ -11,6 +11,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.pager.HorizontalPager
@@ -37,6 +40,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -61,7 +65,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.media3.common.MediaItem as Media3Item
+import androidx.media3.datasource.DataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import coil.imageLoader
 import com.winegrower.rallery.audio.PLAYBACK_AUDIO
@@ -70,6 +76,7 @@ import com.winegrower.rallery.core.MediaItem
 import com.winegrower.rallery.core.findInText
 import com.winegrower.rallery.core.readCodes
 import com.winegrower.rallery.core.thumbRequest
+import com.winegrower.rallery.safe.SAFE_ID
 import com.winegrower.rallery.ui.AppViewModel
 import com.winegrower.rallery.ui.MediaActions
 import com.winegrower.rallery.ui.Screen
@@ -103,6 +110,7 @@ fun ViewerScreen(vm: AppViewModel, screen: Screen.Viewer) {
     var info by remember { mutableStateOf(false) }
     var rename by remember { mutableStateOf(false) }
     var redate by remember { mutableStateOf<MediaItem?>(null) }
+    var captioned by remember { mutableStateOf<MediaItem?>(null) }
     var words by remember { mutableStateOf<MediaItem?>(null) }
     var dest by remember { mutableStateOf<String?>(null) }
     val item = items[pager.currentPage.coerceAtMost(items.lastIndex)]
@@ -135,6 +143,7 @@ fun ViewerScreen(vm: AppViewModel, screen: Screen.Viewer) {
                     Text(item.name, color = Color.White, modifier = Modifier.weight(1f), maxLines = 1)
                     IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "Ещё", tint = Color.White) }
                     DropdownMenu(menu, { menu = false }) {
+                        DropdownMenuItem({ Text(if (item.caption.isEmpty()) "Подписать" else "Изменить подпись") }, { menu = false; captioned = item })
                         DropdownMenuItem({ Text("Информация") }, { menu = false; info = true })
                         if (item.lat != null && item.lon != null) {
                             DropdownMenuItem({ Text("На карте") }, { menu = false; vm.open(Screen.Map(item)) })
@@ -168,10 +177,14 @@ fun ViewerScreen(vm: AppViewModel, screen: Screen.Viewer) {
                             })
                         }
                         DropdownMenuItem({ Text(if (item.hidden) "Показать" else "Скрыть") }, { menu = false; vm.hide(listOf(item.id), !item.hidden) })
+                        DropdownMenuItem({ Text("В сейф") }, { menu = false; vm.toSafe(listOf(item)) })
                         DropdownMenuItem({ Text("Открыть через…") }, { menu = false; MediaActions.openWith(context, item) })
                     }
                 }
+                // At the bottom of a video are the buttons of the player.
+                if (item.kind == "video") Caption(item)
                 Box(Modifier.weight(1f))
+                if (item.kind != "video") Caption(item) { captioned = item }
                 Row(
                     Modifier.fillMaxWidth().background(Color(0x88000000)).navigationBarsPadding().padding(8.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly,
@@ -188,6 +201,7 @@ fun ViewerScreen(vm: AppViewModel, screen: Screen.Viewer) {
     }
 
     redate?.let { shown -> DateDialog(vm, listOf(shown), { redate = null }) { redate = null } }
+    captioned?.let { shown -> CaptionDialog(listOf(shown), { captioned = null }) { vm.caption(listOf(shown.id), it); captioned = null } }
     words?.let { shown -> WordsDialog(vm, shown) { words = null } }
     if (info) InfoDialog(item) { info = false }
     if (rename) RenameDialog(item.name, { rename = false }) { vm.rename(item.id, it); rename = false }
@@ -199,14 +213,15 @@ fun ViewerScreen(vm: AppViewModel, screen: Screen.Viewer) {
     }
 }
 
-/** Plays a video or audio file given by path or content address. */
+/** Plays a video or audio file given by path or content address. [from] knows how to read it if it is not an ordinary one. */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-fun VideoPane(source: String) {
+fun VideoPane(source: String, from: DataSource.Factory? = null) {
     val context = LocalContext.current
     var position by rememberSaveable(source) { mutableLongStateOf(0L) }
     val player = remember(source) {
         // Taking the audio focus pauses music that is already playing.
-        ExoPlayer.Builder(context).setAudioAttributes(PLAYBACK_AUDIO, true).build().apply {
+        ExoPlayer.Builder(context).setAudioAttributes(PLAYBACK_AUDIO, true).apply { if (from != null) setMediaSourceFactory(DefaultMediaSourceFactory(from)) }.build().apply {
             setMediaItem(Media3Item.fromUri(source))
             seekTo(position)
             prepare()
@@ -294,7 +309,35 @@ private fun FindRow(vm: AppViewModel, find: Find) {
 }
 
 @Composable
-private fun InfoDialog(item: MediaItem, onClose: () -> Unit) {
+fun Caption(item: MediaItem, onClick: (() -> Unit)? = null) {
+    if (item.caption.isEmpty()) return
+    Box(Modifier.fillMaxWidth().heightIn(max = 160.dp).background(Color(0x88000000)).then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)) {
+        Text(item.caption, Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp), color = Color.White)
+    }
+}
+
+@Composable
+fun CaptionDialog(items: List<MediaItem>, onClose: () -> Unit, onOk: (String) -> Unit) {
+    val before = remember { items.map { it.caption }.distinct() }
+    var text by rememberSaveable { mutableStateOf(before.singleOrNull().orEmpty()) }
+    val focus = remember { FocusRequester() }
+    AlertDialog(
+        onDismissRequest = onClose,
+        confirmButton = { TextButton(onClick = { onOk(text) }, enabled = text.isNotBlank() || before.singleOrNull()?.isNotEmpty() == true) { Text("Сохранить") } },
+        dismissButton = { TextButton(onClick = onClose) { Text("Отмена") } },
+        title = { Text(if (items.size == 1) "Подпись" else "Подпись для ${items.size} файлов") },
+        text = {
+            Column {
+                OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth().focusRequester(focus), placeholder = { Text("Кто, где, что происходит") }, maxLines = 6)
+                LaunchedEffect(Unit) { focus.requestFocus() }
+                if (before.size > 1) Text("Заменит прежние подписи", Modifier.padding(top = 8.dp), color = Palette.sand, style = MaterialTheme.typography.bodySmall)
+            }
+        },
+    )
+}
+
+@Composable
+fun InfoDialog(item: MediaItem, onClose: () -> Unit) {
     AlertDialog(
         onDismissRequest = onClose,
         confirmButton = { TextButton(onClick = onClose) { Text("Закрыть") } },
@@ -303,7 +346,7 @@ private fun InfoDialog(item: MediaItem, onClose: () -> Unit) {
             Text(
                 listOf(
                     "Имя: ${item.name}",
-                    "Путь: ${item.path}",
+                    "Путь: ${if (item.id.startsWith(SAFE_ID)) item.originalPath else item.path}",
                     "Тип: ${item.mime}",
                     "Размер: ${item.size} байт",
                     "Снято: ${SimpleDateFormat("d MMMM yyyy, HH:mm", Locale("ru")).format(Date(item.taken))}" + if (item.inferred) " (примерно, по соседним кадрам)" else "",
@@ -311,6 +354,7 @@ private fun InfoDialog(item: MediaItem, onClose: () -> Unit) {
                     if (item.durationMs > 0) "Длительность: ${item.durationMs / 1000} с" else "",
                     if (item.lat != null) "GPS: ${item.lat}, ${item.lon}" else "",
                     "Папка: ${item.bucket}",
+                    if (item.caption.isNotEmpty()) "Подпись: ${item.caption}" else "",
                 ).filter { it.isNotBlank() }.joinToString("\n"),
             )
         },

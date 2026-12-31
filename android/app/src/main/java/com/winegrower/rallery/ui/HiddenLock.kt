@@ -70,15 +70,21 @@ class HiddenLock(private val context: Context) {
 
 fun Context.activity(): Activity? = generateSequence(this) { (it as? ContextWrapper)?.baseContext }.firstNotNullOfOrNull { it as? Activity }
 
-/** Locks when the app is left, and keeps what is on the screen out of screenshots and the list of recent apps. */
+/** Locks when the app is left, and with an active lock or [always] keeps what is on the screen out of screenshots and the list of recent apps. */
 @Composable
-fun GuardHidden(lock: HiddenLock) {
+fun GuardHidden(lock: HiddenLock, always: Boolean, onLeave: () -> Unit) {
     val activity = LocalContext.current.activity() ?: return
+    val leave by rememberUpdatedState(onLeave)
     LifecycleStartEffect(lock) {
         lock.refresh()
-        onStopOrDispose { if (!activity.isChangingConfigurations) lock.opened = false }
+        onStopOrDispose {
+            if (!activity.isChangingConfigurations) {
+                lock.opened = false
+                leave()
+            }
+        }
     }
-    if (lock.active) {
+    if (lock.active || always) {
         DisposableEffect(activity) {
             activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
             onDispose { activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }

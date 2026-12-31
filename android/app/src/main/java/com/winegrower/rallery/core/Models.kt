@@ -37,6 +37,8 @@ data class MediaItem(
     val album: String = "",
     /** Its place in the album. */
     val track: Int = 0,
+    /** What the user has written about it. */
+    val caption: String = "",
 )
 
 data class FolderItem(
@@ -109,6 +111,7 @@ fun JSONObject.toMediaItem(): MediaItem = MediaItem(
     artist = optStringOrEmpty("artist"),
     album = optStringOrEmpty("album"),
     track = optInt("track"),
+    caption = optStringOrEmpty("caption"),
 )
 
 fun parseObject(raw: String): JSONObject {

@@ -14,6 +14,9 @@ object NativeCore {
     @JvmStatic external fun item(id: String): String
     @JvmStatic external fun setFavorite(idsJson: String, favorite: Boolean): String
     @JvmStatic external fun setHidden(idsJson: String, hidden: Boolean): String
+    @JvmStatic external fun setCaption(idsJson: String, caption: String): String
+    @JvmStatic external fun forget(idsJson: String): String
+    @JvmStatic external fun adopt(payload: String): String
     @JvmStatic external fun trash(idsJson: String, trashDir: String): String
     @JvmStatic external fun restore(idsJson: String): String
     @JvmStatic external fun deleteForever(idsJson: String): String

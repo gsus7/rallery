@@ -1,6 +1,6 @@
 //! JSON-in/JSON-out API used by JNI. Every call returns a payload or `{"error":"..."}`.
 
-use crate::catalog::{self, item_json, Catalog, Details, MediaItem, TownQuery};
+use crate::catalog::{self, item_json, Catalog, Details, Diff, MediaItem, TownQuery};
 use crate::faces::{self, FaceDb};
 use crate::playlists::{Edit, Playlist};
 use crate::prefs::MusicPrefs;
@@ -241,6 +241,57 @@ pub fn set_hidden(ids_json: &str, hidden: bool) -> ApiResult {
         }
     }
     state.save_items(&ids)?;
+    Ok(json!({ "ok": true }))
+}
+
+/// The same caption for all of them; an empty one removes it.
+pub fn set_caption(ids_json: &str, caption: &str) -> ApiResult {
+    let ids = parse_ids(ids_json)?;
+    let mut guard = state_mut()?;
+    let state = guard.as_mut().unwrap();
+    for id in &ids {
+        if let Some(item) = state.catalog.get_mut(id) {
+            item.caption = caption.trim().to_string();
+        }
+    }
+    state.save_items(&ids)?;
+    Ok(json!({ "ok": true }))
+}
+
+/// Forgets files that went into the safe, together with their faces: nothing about them stays here.
+pub fn forget(ids_json: &str) -> ApiResult {
+    let ids: HashSet<String> = parse_ids(ids_json)?.into_iter().collect();
+    let mut guard = state_mut()?;
+    let state = guard.as_mut().unwrap();
+    state.catalog.items.retain(|i| !ids.contains(&i.id));
+    state.catalog.missing.retain(|i| !ids.contains(&i.id));
+    state.catalog.rebuild_index();
+    state.faces.follow(&HashMap::new(), &ids);
+    let diff = Diff { removed: ids.into_iter().collect(), ..Default::default() };
+    state.store.save_scan(&diff, Some((&state.faces, &state.prefs)))?;
+    Ok(json!({ "ok": true }))
+}
+
+/// Takes in a file that came back from the safe, so that the next scan finds what was known about it.
+pub fn adopt(payload: &str) -> ApiResult {
+    let mut item: MediaItem = serde_json::from_str(payload).map_err(|e| format!("bad item: {e}"))?;
+    let mut guard = state_mut()?;
+    let state = guard.as_mut().unwrap();
+    // The scan may have been faster.
+    if let Some(known) = state.catalog.items.iter_mut().find(|i| i.path == item.path) {
+        known.favorite = item.favorite;
+        known.caption = item.caption;
+        known.chosen = item.chosen;
+        known.apply_details();
+        let id = known.id.clone();
+        state.save_items(&[id])?;
+        return Ok(json!({ "ok": true }));
+    }
+    item.original_path = item.path.clone();
+    let id = item.id.clone();
+    state.catalog.items.push(item);
+    state.catalog.rebuild_index();
+    state.save_items(&[id])?;
     Ok(json!({ "ok": true }))
 }
 
@@ -1312,6 +1363,57 @@ mod tests {
         delete_playlist(list["id"].as_str().unwrap()).unwrap();
         start(&dir);
         assert_eq!(playlists().unwrap()["playlists"], json!([]));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn captions_are_found_and_kept() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp();
+        start(&dir);
+        ingest_catalog(&scan(&dir, 3)).unwrap();
+        set_caption(r#"["image:1"]"#, " Ёлка у бабушки\nв деревне ").unwrap();
+        // Kept in the database and through a scan.
+        start(&dir);
+        ingest_catalog(&scan(&dir, 3)).unwrap();
+        assert_eq!(item("image:1").unwrap()["caption"], "Ёлка у бабушки\nв деревне");
+        let find = |query: &str| list_items("image", query, "[]", 0, 10, false).unwrap()["total"].clone();
+        for (query, count) in [("елка", 1), ("деревне БАБУШКИ", 1), ("бабушки ноябрь", 1), ("бабушки май", 0), ("море", 0)] {
+            assert_eq!(find(query), count, "{query}");
+        }
+        set_caption(r#"["image:1"]"#, "").unwrap();
+        assert_eq!((find("елка"), item("image:1").unwrap()["caption"].clone()), (json!(0), Value::Null));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_file_leaves_for_the_safe_and_comes_back() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp();
+        start(&dir);
+        ingest_catalog(&scan(&dir, 2)).unwrap();
+        let face = |i: usize| json!({"key": format!("image:{i}:0"), "mediaId": format!("image:{i}"), "index": 0, "embedding": vec![1.0f32; 192]});
+        ingest_faces(&json!({ "faces": [face(0), face(1)], "mediaIds": ["image:0", "image:1"] }).to_string()).unwrap();
+        forget(r#"["image:1"]"#).unwrap();
+        for _ in 0..2 {
+            assert!(item("image:1").is_err());
+            assert_eq!(people().unwrap()["people"][0]["count"], 1);
+            start(&dir);
+            ingest_catalog(&scan(&dir, 1)).unwrap();
+        }
+        let back = json!({"id": "vault:7", "path": dir.join("1.jpg"), "name": "1.jpg", "kind": "image", "mtime": 5, "size": 0, "taken": 77,
+            "favorite": true, "caption": "Снег", "chosen": 77});
+        adopt(&back.to_string()).unwrap();
+        for _ in 0..2 {
+            start(&dir);
+            ingest_catalog(&scan(&dir, 2)).unwrap();
+            let known = item("image:1").unwrap();
+            assert_eq!((&known["favorite"], &known["caption"], &known["taken"]), (&json!(true), &json!("Снег"), &json!(77)));
+            assert!(item("vault:7").is_err());
+            // Also when the file was scanned before it was taken in.
+            set_caption(r#"["image:1"]"#, "").unwrap();
+            adopt(&back.to_string()).unwrap();
+        }
         let _ = fs::remove_dir_all(dir);
     }
 

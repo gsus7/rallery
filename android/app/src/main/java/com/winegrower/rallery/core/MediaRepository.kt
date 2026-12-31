@@ -62,6 +62,35 @@ class MediaRepository(private val context: Context) {
         parseObject(NativeCore.setHidden(idsJson(ids), hidden))
     }
 
+    /** The same caption for all of them; an empty one removes it. */
+    suspend fun setCaption(ids: Collection<String>, caption: String) = withContext(Dispatchers.IO) {
+        parseObject(NativeCore.setCaption(idsJson(ids), caption))
+    }
+
+    /** Files that went into the safe leave nothing behind here. */
+    suspend fun forget(items: Collection<MediaItem>) = withContext(Dispatchers.IO) {
+        parseObject(NativeCore.forget(idsJson(items.map { it.id })))
+        notifyMedia(items.map { it.path })
+    }
+
+    /** A file that came back from the safe keeps what was known about it. */
+    suspend fun adopt(item: MediaItem, file: File) = withContext(Dispatchers.IO) {
+        val payload = JSONObject()
+            .put("id", item.id)
+            .put("path", file.path)
+            .put("name", file.name)
+            .put("mime", item.mime)
+            .put("kind", item.kind)
+            .put("size", item.size)
+            .put("mtime", item.mtime)
+            .put("taken", item.taken)
+            .put("favorite", item.favorite)
+            .put("caption", item.caption)
+            .put("chosen", if (item.chosen) item.taken else JSONObject.NULL)
+        parseObject(NativeCore.adopt(payload.toString()))
+        notifyMedia(listOf(file.path))
+    }
+
     suspend fun trash(ids: Collection<String>): List<String> = withContext(Dispatchers.IO) {
         val obj = parseObject(NativeCore.trash(idsJson(ids), trashDir))
         val moved = obj.optJSONArray("moved")

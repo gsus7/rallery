@@ -94,6 +94,8 @@ fun GridScreen(
     selected: Set<String>? = null,
     onSelect: (String) -> Unit = {},
     onBack: (() -> Unit)? = null,
+    onOpen: ((MediaItem) -> Unit)? = null,
+    selectionBar: @Composable (picked: Set<String>, close: () -> Unit) -> Unit = { picked, close -> SelectionBar(vm, items, picked, close = close) },
     actions: @Composable () -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -113,7 +115,7 @@ fun GridScreen(
     val grouped = remember(items) { groupByDay(items) }
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         if (picked.isNotEmpty()) {
-            SelectionBar(vm, items, picked) { picked = emptySet() }
+            selectionBar(picked) { picked = emptySet() }
         } else if (onBack != null) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") }
@@ -140,7 +142,7 @@ fun GridScreen(
                 value = vm.query,
                 onValueChange = { vm.search(it) },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-                placeholder = { Text(if (showStories) "Текст на фото, город, дата, имя" else "Имя, папка, дата или город") },
+                placeholder = { Text(if (showStories) "Подпись, текст на фото, город, дата, имя" else "Подпись, имя, папка, дата или город") },
                 singleLine = true,
             )
         }
@@ -202,6 +204,7 @@ fun GridScreen(
                                     .combinedClickable(
                                         onClick = {
                                             if (marked != null) toggle(item.id)
+                                            else if (onOpen != null) onOpen(item)
                                             else if (item.kind == "document") vm.open(Screen.Document(item))
                                             else if (item.kind == "audio") vm.music.play(item, items.filter { it.kind == "audio" })
                                             else vm.open(Screen.Viewer(ids, ids.indexOf(item.id).coerceAtLeast(0)))
@@ -259,7 +262,9 @@ fun SelectionBar(vm: AppViewModel, items: List<MediaItem>, picked: Set<String>, 
     val hide = chosen.any { !it.hidden }
     var menu by remember { mutableStateOf(false) }
     var redate by remember { mutableStateOf(false) }
+    var captioning by remember { mutableStateOf(false) }
     if (redate) DateDialog(vm, chosen, { redate = false }) { redate = false; close() }
+    if (captioning) CaptionDialog(chosen, { captioning = false }) { vm.caption(picked, it); captioning = false; close() }
     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = close) { Icon(Icons.Filled.Close, "Отменить выбор") }
         Text("${chosen.size}", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
@@ -289,6 +294,8 @@ fun SelectionBar(vm: AppViewModel, items: List<MediaItem>, picked: Set<String>, 
                 }
                 if (chosen.all { it.kind == "image" || it.kind == "video" }) {
                     DropdownMenuItem({ Text("Изменить дату") }, { menu = false; redate = true })
+                    DropdownMenuItem({ Text("Подписать") }, { menu = false; captioning = true })
+                    DropdownMenuItem({ Text("В сейф") }, { menu = false; vm.toSafe(chosen); close() })
                 }
                 if (chosen.all { it.kind == "audio" }) {
                     DropdownMenuItem({ Text("В плейлист…") }, { menu = false; vm.forPlaylist = chosen.map { it.id }; close() })

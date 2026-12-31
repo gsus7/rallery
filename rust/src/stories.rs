@@ -365,6 +365,7 @@ mod tests {
             album: String::new(),
             track: 0,
             favorite: false,
+            caption: String::new(),
             hidden: false,
             trashed: false,
             trash_path: String::new(),

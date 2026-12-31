@@ -69,6 +69,10 @@ import com.winegrower.rallery.ui.screens.PlayerScreen
 import com.winegrower.rallery.ui.screens.PlaylistAddScreen
 import com.winegrower.rallery.ui.screens.PlaylistDialog
 import com.winegrower.rallery.ui.screens.PlaylistScreen
+import com.winegrower.rallery.ui.screens.SafeDialogs
+import com.winegrower.rallery.ui.screens.SafeDoor
+import com.winegrower.rallery.ui.screens.SafeScreen
+import com.winegrower.rallery.ui.screens.SafeViewer
 import com.winegrower.rallery.ui.screens.SimilarScreen
 import com.winegrower.rallery.ui.screens.StoryPlayerScreen
 import com.winegrower.rallery.ui.screens.TracksScreen
@@ -109,17 +113,20 @@ fun AppRoot(vm: AppViewModel = viewModel()) {
         known.addAll(open)
     }
 
-    if (vm.insideHidden) GuardHidden(vm.hiddenLock)
+    if (vm.insideHidden) GuardHidden(vm.hiddenLock, always = vm.insideSafe, onLeave = vm::lockSafe)
     Box(Modifier.fillMaxSize()) {
         val entry = vm.stack.lastOrNull()
         if (vm.insideHidden && vm.hiddenLock.active && !vm.hiddenLock.opened) {
             LockScreen(vm.hiddenLock, onLeave = vm::leaveHidden)
+        } else if (vm.insideSafe && !vm.safeOpen) {
+            SafeDoor(vm)
         } else if (entry != null) {
             saved.SaveableStateProvider(entry.id) { Overlay(vm, entry.screen) }
         } else {
             Tabs(vm, saved)
         }
         PlaylistDialog(vm)
+        SafeDialogs(vm)
         SnackbarHost(
             snack,
             // Above the tabs, and above the player, whose buttons it would cover.
@@ -170,7 +177,12 @@ private fun Overlay(vm: AppViewModel, screen: Screen) {
         is Screen.Person -> PersonScreen(vm, screen.person)
         Screen.Similar -> SimilarScreen(vm)
         Screen.People -> PeopleScreen(vm)
-        Screen.Hidden -> GridScreen(vm, "Скрытые", vm.hidden, showStories = false, onBack = { vm.back() }) { HiddenMenu(vm.hiddenLock) }
+        Screen.Hidden -> GridScreen(vm, "Скрытые", vm.hidden, showStories = false, onBack = { vm.back() }) {
+            TextButton(onClick = { vm.open(Screen.Safe) }) { Text("Сейф") }
+            HiddenMenu(vm.hiddenLock)
+        }
+        Screen.Safe -> SafeScreen(vm)
+        is Screen.SafeViewer -> SafeViewer(vm, screen.index)
         Screen.Favorites -> GridScreen(vm, "Избранное", vm.favorites, showStories = false, onBack = { vm.back() })
         Screen.Undated -> GridScreen(vm, "Без даты съёмки", vm.undated, showStories = false, onBack = { vm.back() })
         Screen.Equalizer -> EqualizerScreen(vm)

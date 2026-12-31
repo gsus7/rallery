@@ -54,6 +54,9 @@ pub struct MediaItem {
     pub track: i64,
     #[serde(default)]
     pub favorite: bool,
+    /// What the user has written about it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub caption: String,
     #[serde(default)]
     pub hidden: bool,
     #[serde(default)]
@@ -306,6 +309,7 @@ impl Catalog {
                 } else {
                     item.favorite = item.favorite || prev.favorite;
                     item.hidden = prev.hidden;
+                    item.caption = prev.caption.clone();
                     item.chosen = prev.chosen;
                     item.details =
                         prev.details.clone().filter(|d| d.mtime == item.mtime && d.size == item.size);
@@ -414,7 +418,7 @@ impl Catalog {
                 if q.is_empty() {
                     return true;
                 }
-                has_text(item, &q) || shows_text(item, &words) || towns.iter().any(|t| t.matches(item))
+                has_text(item, &q) || is_told(item, &words) || shows_text(item, &words) || towns.iter().any(|t| t.matches(item))
             })
             .collect();
         out.sort_by(|a, b| b.taken.cmp(&a.taken).then(a.name.cmp(&b.name)));
@@ -550,6 +554,7 @@ pub fn item_json(item: &MediaItem) -> Value {
     put("album", !item.album.is_empty(), item.album.as_str().into());
     put("track", item.track != 0, item.track.into());
     put("favorite", item.favorite, true.into());
+    put("caption", !item.caption.is_empty(), item.caption.as_str().into());
     put("hidden", item.hidden, true.into());
     put("trashed", item.trashed, true.into());
     put("trashPath", !item.trash_path.is_empty(), item.trash_path.as_str().into());
@@ -579,6 +584,17 @@ fn has_text(item: &MediaItem, text: &str) -> bool {
         || date_label(item.taken).contains(text)
 }
 
+/// Whether the words are in the caption. Some of them may be in the picture or tell its date or folder instead.
+fn is_told(item: &MediaItem, words: &[(&str, String)]) -> bool {
+    if item.caption.is_empty() {
+        return false;
+    }
+    let caption = words::fold(&item.caption);
+    let read = |folded: &str| item.words.as_ref().is_some_and(|w| w.contains(folded));
+    words.iter().any(|(_, folded)| caption.contains(folded.as_str()))
+        && words.iter().all(|(word, folded)| caption.contains(folded.as_str()) || read(folded) || has_text(item, word))
+}
+
 /// Whether the words, given as typed and folded, are in the picture itself. Some of them may tell its date
 /// or folder instead: "чек 2023".
 fn shows_text(item: &MediaItem, words: &[(&str, String)]) -> bool {
@@ -603,7 +619,7 @@ impl TownQuery {
         // The latitude alone rules out almost every town without trigonometry.
         self.places.iter().any(|&(town_lat, town_lon, km)| {
             (lat - town_lat).abs() * 111.0 < km && distance_km((lat, lon), (town_lat, town_lon)) < km
-        }) && self.rest.to_lowercase().split_whitespace().all(|word| has_text(item, word))
+        }) && self.rest.to_lowercase().split_whitespace().all(|word| has_text(item, word) || words::fold(&item.caption).contains(&words::fold(word)))
     }
 }
 
