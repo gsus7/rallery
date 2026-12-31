@@ -41,12 +41,15 @@ object DocumentReader {
 
     fun isPdf(name: String) = name.endsWith(".pdf", true)
 
-    fun readText(file: File): String = try {
+    /** The kinds that are read like a book rather than looked up like a table. */
+    fun isProse(name: String) = name.substringAfterLast('.').lowercase() in setOf("txt", "md", "rtf", "doc", "docx", "odt", "epub", "fb2", "html", "htm")
+
+    fun readBook(file: File): Book = try {
         read(file)
     } catch (e: Throwable) {
         // Errors too: a huge or unusual document must not take the whole app down.
         Log.w("DocumentReader", "Cannot read ${file.extension}", e)
-        "Не удалось прочитать файл внутри приложения.\n${e.message}\nОткройте его через другое приложение."
+        Book("Не удалось прочитать файл внутри приложения.\n${e.message}\nОткройте его через другое приложение.")
     }
 
     /**
@@ -56,7 +59,7 @@ object DocumentReader {
     suspend fun pages(context: Context, file: File, scan: (suspend (Bitmap) -> String)?, onPage: suspend (index: Int, count: Int) -> Unit): List<String> =
         withContext(Dispatchers.IO) {
             try {
-                if (isPdf(file.name)) pdfPages(context, file, scan, onPage) else listOf(if (file.length() > MAX_SIZE) "" else read(file))
+                if (isPdf(file.name)) pdfPages(context, file, scan, onPage) else listOf(if (file.length() > MAX_SIZE) "" else read(file).text)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -100,16 +103,22 @@ object DocumentReader {
         return pages
     }
 
-    private fun read(file: File): String = when (file.extension.lowercase()) {
-        "docx" -> readDocx(file)
+    private fun read(file: File): Book = when (file.extension.lowercase()) {
+        "docx" -> bookOf(readDocx(file), tidy = false).let { if (it.headings.isEmpty()) guessChapters(it.text) else it }
+        "epub" -> readZip(file) { names, zip -> epubBook(names, zip) }
+        "odt" -> readZip(file) { _, zip -> bookFromTags(zip("content.xml").orEmpty()) }
+        "fb2", "html", "htm" -> bookFromTags(decode(file.readBytes()))
+        "txt", "md", "doc", "rtf" -> guessChapters(readPlain(file), markdown = file.extension.equals("md", true))
+        else -> Book(readPlain(file))
+    }
+
+    private fun readPlain(file: File): String = when (file.extension.lowercase()) {
         "doc" -> FileInputStream(file).use { input -> HWPFDocument(input).use { it.documentText.replace('\r', '\n').replace('\u0007', '\t') } }
         "xlsx", "xls" -> readWorkbook(file)
         "pptx" -> readPptx(file)
         "ppt" -> readPpt(file)
         "rtf" -> rtfText(String(file.readBytes(), Charsets.ISO_8859_1))
-        "epub" -> readZip(file) { name -> listOf(".xhtml", ".html", ".htm").any { name.endsWith(it, true) } }
-        "odt", "ods", "odp" -> readZip(file) { it == "content.xml" }
-        "fb2", "html", "htm" -> withoutTags(decode(file.readBytes()))
+        "ods", "odp" -> readZip(file) { _, zip -> withoutTags(zip("content.xml").orEmpty()) }
         else -> decode(file.readBytes())
     }
 
@@ -117,8 +126,16 @@ object DocumentReader {
         XWPFDocument(input).use { doc -> doc.bodyElements.joinToString("\n", transform = ::docxText) }
     }
 
+    private val HEADING_STYLE = Regex("heading (\\d)", RegexOption.IGNORE_CASE)
+
     private fun docxText(element: IBodyElement): String = when (element) {
-        is XWPFParagraph -> element.text
+        is XWPFParagraph -> {
+            // The number of a style depends on the language of Word, its name does not.
+            val style = element.styleID?.let { element.document.styles?.getStyle(it)?.name }
+            val level = style?.let { HEADING_STYLE.matchEntire(it) }?.groupValues?.get(1)?.toInt()
+            val text = element.text.withoutMarks()
+            if (level == null || text.isBlank()) text else marked(text, level).trimEnd('\n')
+        }
         is XWPFTable -> element.rows.joinToString("\n") { row -> row.tableCells.joinToString("\t") { it.text } }
         else -> ""
     }
@@ -171,9 +188,7 @@ object DocumentReader {
         HSLFSlideShow(input).use { ppt -> slides(ppt.slides.map { slide -> slide.shapes.map { (it as? HSLFTextShape)?.text.orEmpty() } }) }
     }
 
-    private fun readZip(file: File, wanted: (String) -> Boolean): String = ZipFile(file).use { zip ->
-        zip.entries().asSequence()
-            .filter { wanted(it.name) }
-            .joinToString("\n\n") { entry -> withoutTags(decode(zip.getInputStream(entry).use { it.readBytes() })) }
+    private fun <T> readZip(file: File, work: (names: List<String>, read: (String) -> String?) -> T): T = ZipFile(file).use { zip ->
+        work(zip.entries().asSequence().map { it.name }.toList()) { name -> zip.getEntry(name)?.let { decode(zip.getInputStream(it).use { input -> input.readBytes() }) } }
     }
 }

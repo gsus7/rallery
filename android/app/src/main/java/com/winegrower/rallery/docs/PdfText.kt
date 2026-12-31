@@ -4,6 +4,7 @@ import android.content.Context
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineNode
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import com.tom_roush.pdfbox.text.TextPosition
 import com.winegrower.rallery.core.occurrences
@@ -99,6 +100,27 @@ class PdfText(context: Context, file: File) : Closeable {
     }
 
     val count: Int = document.numberOfPages
+
+    /** The table of contents, if the file has one. */
+    fun chapters(): List<Chapter> {
+        val outline = document.documentCatalog.documentOutline ?: return emptyList()
+        val numbers = HashMap<Any, Int>()
+        document.pages.forEachIndexed { i, page -> numbers[page.cosObject] = i }
+        val out = mutableListOf<Chapter>()
+        fun add(node: PDOutlineNode, level: Int) {
+            // Damaged files may lead in circles.
+            if (level > 8) return
+            for (item in node.children()) {
+                if (out.size >= 3000) return
+                val page = runCatching { item.findDestinationPage(document) }.getOrNull()?.let { numbers[it.cosObject] }
+                val title = item.title.orEmpty().replace(Regex("\\s+"), " ").trim()
+                if (page != null && title.isNotEmpty()) out += Chapter(title, page, level)
+                add(item, level + 1)
+            }
+        }
+        add(outline, 1)
+        return out
+    }
 
     fun page(index: Int): PageText {
         val page = PageText()

@@ -581,7 +581,7 @@ pub fn person_items(person_id: &str) -> ApiResult {
     let guard = state_mut()?;
     let state = guard.as_ref().unwrap();
     let ids = state.faces.person_media_ids(person_id);
-    let mut items: Vec<&MediaItem> = ids.iter().filter_map(|id| state.catalog.get(id)).collect();
+    let mut items: Vec<&MediaItem> = ids.iter().filter_map(|id| state.catalog.get(id)).filter(|i| !i.trashed && !i.hidden).collect();
     items.sort_by(|a, b| b.taken.cmp(&a.taken).then(a.name.cmp(&b.name)));
     let items: Vec<Value> = items.into_iter().map(item_json).collect();
     Ok(json!({ "items": items }))
@@ -1312,6 +1312,27 @@ mod tests {
         delete_playlist(list["id"].as_str().unwrap()).unwrap();
         start(&dir);
         assert_eq!(playlists().unwrap()["playlists"], json!([]));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn hidden_photos_are_not_among_people() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp();
+        start(&dir);
+        ingest_catalog(&scan(&dir, 2)).unwrap();
+        let face = |i: usize| json!({"key": format!("image:{i}:0"), "mediaId": format!("image:{i}"), "index": 0, "embedding": vec![1.0f32; 192]});
+        ingest_faces(&json!({ "faces": [face(0), face(1)], "mediaIds": [] }).to_string()).unwrap();
+        let shown = || people().unwrap()["people"].as_array().unwrap().first().map(|p| (p["id"].clone(), p["count"].clone(), p["coverId"].clone()));
+        let (id, count, cover) = shown().unwrap();
+        assert_eq!(count, 2);
+        set_hidden(&json!([cover]).to_string(), true).unwrap();
+        let (_, count, other) = shown().unwrap();
+        assert!(count == 1 && other != cover);
+        let items = person_items(id.as_str().unwrap()).unwrap()["items"].clone();
+        assert_eq!((items.as_array().unwrap().len(), &items[0]["id"]), (1, &other));
+        set_hidden(&json!([other]).to_string(), true).unwrap();
+        assert!(shown().is_none());
         let _ = fs::remove_dir_all(dir);
     }
 

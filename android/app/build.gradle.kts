@@ -14,7 +14,7 @@ android {
         minSdk = 26
         targetSdk = 35
         // Finished release (0 while in beta), features, fixes. The same number is in rust/Cargo.toml and README.md.
-        versionName = "0.4.0"
+        versionName = "0.5.0"
         versionCode = versionName!!.split('.').fold(0) { code, part -> code * 100 + part.toInt() }
     }
 

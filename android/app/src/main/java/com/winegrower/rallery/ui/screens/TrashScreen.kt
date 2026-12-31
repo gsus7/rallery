@@ -34,8 +34,13 @@ fun TrashScreen(vm: AppViewModel) {
             items(vm.trash, key = { it.id }) { item ->
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
                     Column(Modifier.weight(1f)) {
-                        Text(item.name)
-                        Text(item.originalPath, style = MaterialTheme.typography.bodySmall)
+                        // The name alone may tell too much.
+                        if (item.hidden && vm.hiddenLock.active) {
+                            Text("Скрытый файл")
+                        } else {
+                            Text(item.name)
+                            Text(item.originalPath, style = MaterialTheme.typography.bodySmall)
+                        }
                         Text(
                             if (item.daysLeft > 1) "Осталось дней: ${item.daysLeft}" else "Удалится в ближайшие сутки",
                             style = MaterialTheme.typography.bodySmall,

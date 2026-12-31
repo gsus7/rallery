@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -36,11 +37,14 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.People
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -68,6 +72,7 @@ import com.winegrower.rallery.core.thumbRequest
 import com.winegrower.rallery.editor.CollageLayout
 import com.winegrower.rallery.ui.AppViewModel
 import com.winegrower.rallery.ui.FastScroller
+import com.winegrower.rallery.ui.HiddenLock
 import com.winegrower.rallery.ui.MediaActions
 import com.winegrower.rallery.ui.Screen
 import com.winegrower.rallery.ui.theme.Palette
@@ -89,6 +94,7 @@ fun GridScreen(
     selected: Set<String>? = null,
     onSelect: (String) -> Unit = {},
     onBack: (() -> Unit)? = null,
+    actions: @Composable () -> Unit = {},
 ) {
     val context = LocalContext.current
     var search by remember { mutableStateOf(vm.query.isNotEmpty()) }
@@ -111,7 +117,8 @@ fun GridScreen(
         } else if (onBack != null) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") }
-                Text(title.orEmpty(), style = MaterialTheme.typography.headlineSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(title.orEmpty(), Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                actions()
             }
         } else if (title != null) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -312,4 +319,25 @@ private fun groupByDay(items: List<MediaItem>): List<Pair<String, List<MediaItem
     }
     val format = DateTimeFormatter.ofPattern("d MMMM yyyy", Locale("ru"))
     return days.map { (day, list) -> day.format(format) to list }
+}
+
+/** Whether hidden files are locked. It can be seen only from the inside, so nobody else turns it off. */
+@Composable
+fun HiddenMenu(lock: HiddenLock) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { open = true }) { Icon(if (lock.active) Icons.Filled.Lock else Icons.Filled.LockOpen, "Защита") }
+        DropdownMenu(open, { open = false }) {
+            if (lock.available) {
+                DropdownMenuItem(
+                    { Text("Спрашивать отпечаток или код") },
+                    // What was opened without the lock stays open until it is left.
+                    { if (!lock.enabled) lock.opened = true; lock.enable(!lock.enabled) },
+                    trailingIcon = { Checkbox(lock.enabled, null) },
+                )
+            } else {
+                Text("Чтобы закрыть этот раздел, включите блокировку экрана в настройках телефона", Modifier.width(260.dp).padding(16.dp, 8.dp))
+            }
+        }
+    }
 }

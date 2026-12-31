@@ -202,7 +202,7 @@ impl FaceDb {
         let media: HashMap<&str, &str> = self
             .faces
             .iter()
-            .filter(|f| catalog.get(&f.media_id).is_some_and(|m| !m.trashed))
+            .filter(|f| catalog.get(&f.media_id).is_some_and(|m| !m.trashed && !m.hidden))
             .map(|f| (f.key.as_str(), f.media_id.as_str()))
             .collect();
         let mut people: Vec<(&Person, Vec<&str>)> = self

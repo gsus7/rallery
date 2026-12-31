@@ -31,14 +31,19 @@ private val ENTITIES = mapOf(
     "amp" to "&", "lt" to "<", "gt" to ">", "quot" to "\"", "apos" to "'", "nbsp" to " ", "shy" to "", "mdash" to "—", "ndash" to "–",
     "laquo" to "«", "raquo" to "»", "hellip" to "…", "copy" to "©", "ldquo" to "“", "rdquo" to "”", "bdquo" to "„", "rsquo" to "’", "lsquo" to "‘",
 )
-private val SPACES = Regex("[ \\t\\r]+")
-private val LINES = Regex(" ?\\n[ \\n]*")
 
 /** HTML, FB2 and the like without tags, a paragraph on a line. */
-fun withoutTags(markup: String): String {
-    val text = UNSEEN.replace(markup, " ").replace('\n', ' ').let { BREAK.replace(it, "\n") }.let { CELL.replace(it, "\t") }.let { TAG.replace(it, "") }
-    return LINES.replace(SPACES.replace(entities(text), " "), "\n").trim()
-}
+fun withoutTags(markup: String): String = bookOf(withoutTagsMarked(markup.withoutMarks())).text
+
+/** The same with its headings. */
+fun bookFromTags(markup: String): Book = bookOf(withoutTagsMarked(markHeadings(markup)))
+
+/** Leaves spaces and marks as they are; [bookOf] deals with them. */
+fun withoutTagsMarked(markup: String): String =
+    entities(UNSEEN.replace(markup, " ").replace('\n', ' ').let { BREAK.replace(it, "\n") }.let { CELL.replace(it, "\t") }.let { TAG.replace(it, "") })
+
+/** A title that may have tags in it. */
+fun plainText(markup: String): String = entities(TAG.replace(markup, "")).replace(Regex("\\s+"), " ").trim()
 
 private fun entities(text: String) = ENTITY.replace(text) { found ->
     val name = found.groupValues[1]

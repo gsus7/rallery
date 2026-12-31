@@ -60,6 +60,7 @@ import com.winegrower.rallery.ui.screens.DocumentsScreen
 import com.winegrower.rallery.ui.screens.EditorScreen
 import com.winegrower.rallery.ui.screens.EqualizerScreen
 import com.winegrower.rallery.ui.screens.GridScreen
+import com.winegrower.rallery.ui.screens.HiddenMenu
 import com.winegrower.rallery.ui.screens.MapScreen
 import com.winegrower.rallery.ui.screens.MiniPlayer
 import com.winegrower.rallery.ui.screens.PeopleScreen
@@ -108,9 +109,12 @@ fun AppRoot(vm: AppViewModel = viewModel()) {
         known.addAll(open)
     }
 
+    if (vm.insideHidden) GuardHidden(vm.hiddenLock)
     Box(Modifier.fillMaxSize()) {
         val entry = vm.stack.lastOrNull()
-        if (entry != null) {
+        if (vm.insideHidden && vm.hiddenLock.active && !vm.hiddenLock.opened) {
+            LockScreen(vm.hiddenLock, onLeave = vm::leaveHidden)
+        } else if (entry != null) {
             saved.SaveableStateProvider(entry.id) { Overlay(vm, entry.screen) }
         } else {
             Tabs(vm, saved)
@@ -166,7 +170,7 @@ private fun Overlay(vm: AppViewModel, screen: Screen) {
         is Screen.Person -> PersonScreen(vm, screen.person)
         Screen.Similar -> SimilarScreen(vm)
         Screen.People -> PeopleScreen(vm)
-        Screen.Hidden -> GridScreen(vm, "Скрытые", vm.hidden, showStories = false, onBack = { vm.back() })
+        Screen.Hidden -> GridScreen(vm, "Скрытые", vm.hidden, showStories = false, onBack = { vm.back() }) { HiddenMenu(vm.hiddenLock) }
         Screen.Favorites -> GridScreen(vm, "Избранное", vm.favorites, showStories = false, onBack = { vm.back() })
         Screen.Undated -> GridScreen(vm, "Без даты съёмки", vm.undated, showStories = false, onBack = { vm.back() })
         Screen.Equalizer -> EqualizerScreen(vm)

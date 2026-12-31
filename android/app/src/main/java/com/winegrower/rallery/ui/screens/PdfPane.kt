@@ -142,7 +142,7 @@ private class Sheets {
 }
 
 @Composable
-fun PdfPane(item: MediaItem, file: File, pages: PdfPages, repo: MediaRepository, finding: Finding) {
+fun PdfPane(item: MediaItem, file: File, pages: PdfPages, repo: MediaRepository, finding: Finding, contents: Contents) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val place = remember { loadPlace(context, item, pages.count) }
@@ -152,7 +152,7 @@ fun PdfPane(item: MediaItem, file: File, pages: PdfPages, repo: MediaRepository,
     val margin = with(LocalDensity.current) { MARGIN.toPx() }
     var choosing by remember { mutableStateOf(false) }
     LifecycleStartEffect(Unit) {
-        onStopOrDispose { savePlace(context, item, list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset) }
+        onStopOrDispose { savePlace(context, item, "${list.firstVisibleItemIndex} ${list.firstVisibleItemScrollOffset}") }
     }
     // The page that takes the middle of the screen.
     val current by remember {
@@ -162,6 +162,16 @@ fun PdfPane(item: MediaItem, file: File, pages: PdfPages, repo: MediaRepository,
             (info.visibleItemsInfo.lastOrNull { it.offset <= middle }?.index ?: list.firstVisibleItemIndex).coerceAtMost(pages.count - 1) + 1
         }
     }
+    LaunchedEffect(Unit) {
+        contents.chapters = withContext(Dispatchers.IO) {
+            try {
+                PdfText(context, file).use { it.chapters() }
+            } catch (e: Throwable) {
+                emptyList()
+            }
+        }.filter { it.place < pages.count }
+    }
+    ContentsSheet(contents, contents.chapters.indexOfLast { it.place < current }, { "${it.place + 1}" }) { scope.launch { list.scrollToItem(it.place) } }
     LaunchedEffect(Unit) { sharpen(zoom, sheets, pages, margin) }
     Matches(item, file, pages.count, repo, finding, zoom, sheets, margin)
 

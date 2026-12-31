@@ -94,12 +94,15 @@ data class Film(val progress: Float, val file: File? = null)
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     val repo = MediaRepository(app)
     private val indexer = FaceIndexer(app, repo)
+    val hiddenLock = HiddenLock(app)
 
     var tab by mutableStateOf<Screen>(Screen.Photos)
         private set
     var stack by mutableStateOf<List<StackEntry>>(emptyList())
         private set
     val overlay: Screen? get() = stack.lastOrNull()?.screen
+    /** Hidden files are open, or something that was opened from them. */
+    val insideHidden: Boolean get() = stack.any { it.screen == Screen.Hidden }
     // Starts from the clock so ids never match state saved by a previous process.
     private var nextEntryId = System.currentTimeMillis()
     var dataVersion by mutableIntStateOf(0)
@@ -198,6 +201,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun selectTab(screen: Screen) {
         stack = emptyList()
+        hiddenLock.opened = false
         tab = screen
     }
 
@@ -217,7 +221,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (overlay is Screen.CutOut) cutOut = null
         if (overlay is Screen.Collage) collage = null
         stack = stack.dropLast(1)
+        if (!insideHidden) hiddenLock.opened = false
         return true
+    }
+
+    /** Back to where hidden files were opened from. */
+    fun leaveHidden() {
+        while (insideHidden) back()
     }
 
     fun editorFor(item: MediaItem): EditorSession =
