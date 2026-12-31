@@ -23,3 +23,6 @@
 -dontwarn aQute.bnd.annotation.**
 -dontwarn edu.umd.cs.findbugs.**
 -dontwarn net.sf.saxon.**
+
+# An optional JPEG 2000 decoder of PdfBox; only its text reading is used here.
+-dontwarn com.gemalto.jp2.**

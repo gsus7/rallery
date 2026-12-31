@@ -1,8 +1,10 @@
 package com.winegrower.rallery.core
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.media.MediaScannerConnection
 import android.os.Environment
+import com.winegrower.rallery.docs.DocumentReader
 import com.winegrower.rallery.map.TripNames
 import com.winegrower.rallery.map.WorldMap
 import com.winegrower.rallery.map.townQueries
@@ -251,6 +253,55 @@ class MediaRepository(private val context: Context) {
             .put("text", reader.read(file.getString("path")))
         return withContext(Dispatchers.IO) { parseObject(NativeCore.saveWords(payload.toString())) }
     }
+
+    /** Makes the text of the next document searchable; returns how many are left, or null if there was none. [pause] may wait. */
+    suspend fun readNextDocument(pause: suspend () -> Unit): Int? {
+        val next = withContext(Dispatchers.IO) { parseObject(NativeCore.nextText()) }
+        val left = next.getInt("left")
+        if (left == 0) return null
+        val pages = DocumentReader.pages(context, File(next.getString("path")), ::readScan) { _, _ -> pause() }
+        saveDocument(next.getString("id"), next.getLong("mtime"), next.getLong("size"), pages)
+        return left - 1
+    }
+
+    private suspend fun readScan(page: Bitmap): String {
+        val text = reader.read(page)
+        return parseObject(NativeCore.tidyWords(text)).getString("text")
+    }
+
+    /** The text of a document, page by page; read now if it was not before. */
+    suspend fun documentPages(item: MediaItem, onPage: suspend (index: Int, count: Int) -> Unit): List<String> {
+        // A file from another app is not in the library.
+        if (item.id.startsWith("external:")) return DocumentReader.pages(context, File(item.path), null, onPage)
+        val known = withContext(Dispatchers.IO) { parseObject(NativeCore.textPages(item.id, item.mtime, item.size)) }
+        if (known.getBoolean("known")) return known.getJSONArray("pages").run { List(length(), ::getString) }
+        return DocumentReader.pages(context, File(item.path), ::readScan, onPage).also { saveDocument(item.id, item.mtime, item.size, it) }
+    }
+
+    private suspend fun saveDocument(id: String, mtime: Long, size: Long, pages: List<String>) = withContext(Dispatchers.IO) {
+        val payload = JSONObject().put("id", id).put("mtime", mtime).put("size", size).put("pages", JSONArray(pages))
+        parseObject(NativeCore.saveText(payload.toString()))
+    }
+
+    /** Documents by id that have words of [query] in their text. */
+    suspend fun findInDocuments(query: String): Map<String, InsideDocument> = withContext(Dispatchers.IO) { parseInside(NativeCore.findTexts(query)) }
+
+    suspend fun playlists(): List<Playlist> = withContext(Dispatchers.IO) { parsePlaylists(NativeCore.playlists()) }
+
+    /** Changes a playlist, or makes a new one without an [id]. Returns its id and how many tracks were added. */
+    suspend fun editPlaylist(
+        id: String?,
+        name: String? = null,
+        add: Collection<String> = emptyList(),
+        remove: Collection<String> = emptyList(),
+        order: Collection<String> = emptyList(),
+    ): Pair<String, Int> = withContext(Dispatchers.IO) {
+        val edit = JSONObject().put("add", JSONArray(add)).put("remove", JSONArray(remove)).put("order", JSONArray(order))
+        if (name != null) edit.put("name", name)
+        parseObject(NativeCore.editPlaylist(id.orEmpty(), edit.toString())).run { getString("id") to getInt("added") }
+    }
+
+    suspend fun deletePlaylist(id: String) = withContext(Dispatchers.IO) { parseObject(NativeCore.deletePlaylist(id)) }
 
     /** Frees the memory of the reader until it is needed again. */
     suspend fun closeReader() = reader.close()

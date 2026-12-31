@@ -61,6 +61,7 @@ import com.winegrower.rallery.core.FileGroup
 import com.winegrower.rallery.core.GroupBy
 import com.winegrower.rallery.core.MediaItem
 import com.winegrower.rallery.core.Order
+import com.winegrower.rallery.core.Playlist
 import com.winegrower.rallery.core.arranged
 import com.winegrower.rallery.core.clock
 import com.winegrower.rallery.core.counted
@@ -76,6 +77,7 @@ import com.winegrower.rallery.ui.Screen
 import com.winegrower.rallery.ui.theme.Palette
 
 private const val TRACKS = "tracks"
+private const val PLAYLISTS = "playlists"
 private const val FAVORITES = "favorites"
 private val ORDERS = listOf(Order.Name, Order.New, Order.Length)
 private val GROUPS = listOf(GroupBy.Artist to "Исполнители", GroupBy.Album to "Альбомы", GroupBy.Folder to "Папки")
@@ -88,6 +90,7 @@ fun AudioScreen(vm: AppViewModel) {
     val options = remember(vm.audio) {
         buildList {
             add(TRACKS to "Треки")
+            add(PLAYLISTS to "Плейлисты")
             for ((by, label) in GROUPS) add(by.name to label)
             if (vm.audio.any { it.favorite }) add(FAVORITES to "Избранное")
         }
@@ -95,7 +98,7 @@ fun AudioScreen(vm: AppViewModel) {
     val view = if (options.any { it.first == chosen }) chosen else TRACKS
     val by = GroupBy.entries.find { it.name == view }
     val shown = remember(vm.audio, view, query, order) {
-        if (by != null) emptyList() else vm.audio.filter { view == TRACKS || it.favorite }.found(query.orEmpty()).arranged(order)
+        if (by != null || view == PLAYLISTS) emptyList() else vm.audio.filter { view == TRACKS || it.favorite }.found(query.orEmpty()).arranged(order)
     }
     var picked by rememberPicked(shown)
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
@@ -106,15 +109,16 @@ fun AudioScreen(vm: AppViewModel) {
                 GroupBy.Artist -> "Исполнитель"
                 GroupBy.Album -> "Альбом или исполнитель"
                 GroupBy.Folder -> "Название папки"
-                null -> "Песня, исполнитель или альбом"
+                null -> if (view == PLAYLISTS) "Название плейлиста" else "Песня, исполнитель или альбом"
             }
             ListHeader("Музыка", query, { query = it }, hint, onBack = null) {
-                if (by == null) OrderMenu(ORDERS, order) { order = it }
+                if (by == null && view != PLAYLISTS) OrderMenu(ORDERS, order) { order = it }
                 LibraryMenu(vm) { close -> DropdownMenuItem({ Text("Эквалайзер") }, { close(); vm.open(Screen.Equalizer) }) }
             }
         }
         if (vm.scanning && vm.audio.isEmpty()) Text(vm.scanMessage, Modifier.padding(horizontal = 16.dp), color = Palette.sand)
         if (picked.isEmpty()) Chips(options, view) { chosen = it }
+        if (view == PLAYLISTS) return@Column Playlists(vm, query.orEmpty())
         if (by != null) {
             val groups = remember(vm.audio, by, query) { vm.audio.grouped(by).groupsFound(query.orEmpty()) }
             if (groups.isEmpty()) return@Column Nothing(if (query.isNullOrBlank()) "Музыки пока нет" else "Ничего не найдено")
@@ -156,31 +160,45 @@ fun TracksScreen(vm: AppViewModel, screen: Screen.Tracks) {
 @Composable
 private fun TrackList(vm: AppViewModel, tracks: List<MediaItem>, order: Order, state: LazyGridState, picked: Set<String>, within: GroupBy?, onPick: (Set<String>) -> Unit) {
     val playing = vm.music.state.track?.id
-    val top = @Composable {
-        Row(Modifier.fillMaxWidth().padding(16.dp, 4.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(counted(tracks.size, "трек", "трека", "треков"))
-                Small(remember(tracks) { lengthText(tracks.sumOf { it.durationMs }) })
-            }
-            OutlinedButton(onClick = { vm.music.playAll(tracks, shuffled = true) }) { Icon(Icons.Filled.Shuffle, "Вперемешку") }
-            Button(onClick = { vm.music.playAll(tracks, shuffled = false) }) {
-                Icon(Icons.Filled.PlayArrow, null)
-                Text("Играть")
-            }
-        }
+    FileList(tracks, order, state, headings = false, top = { PlayAll(vm, tracks) }) { track ->
+        TrackRow(vm, track, within, playing = track.id == playing, selecting = picked.isNotEmpty(), selected = track.id in picked, { vm.music.play(track, tracks) }, { onPick(picked.toggled(track.id)) })
     }
-    FileList(tracks, order, state, headings = false, top = top) { track ->
-        TrackRow(vm, track, within, playing = track.id == playing, selecting = picked.isNotEmpty(), selected = track.id in picked, { vm.music.play(track, tracks) }) {
-            onPick(picked.toggled(track.id))
+}
+
+/** How much there is, and buttons that play it. */
+@Composable
+fun PlayAll(vm: AppViewModel, tracks: List<MediaItem>) {
+    Row(Modifier.fillMaxWidth().padding(16.dp, 4.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(counted(tracks.size, "трек", "трека", "треков"))
+            Small(remember(tracks) { lengthText(tracks.sumOf { it.durationMs }) })
+        }
+        OutlinedButton(onClick = { vm.music.playAll(tracks, shuffled = true) }) { Icon(Icons.Filled.Shuffle, "Вперемешку") }
+        Button(onClick = { vm.music.playAll(tracks, shuffled = false) }) {
+            Icon(Icons.Filled.PlayArrow, null)
+            Text("Играть")
         }
     }
 }
 
+/** [playlist] is the one the row stands in; [end] goes after the menu. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun TrackRow(vm: AppViewModel, track: MediaItem, within: GroupBy?, playing: Boolean, selecting: Boolean, selected: Boolean, onPlay: () -> Unit, onPick: () -> Unit) {
+fun TrackRow(
+    vm: AppViewModel,
+    track: MediaItem,
+    within: GroupBy?,
+    playing: Boolean,
+    selecting: Boolean,
+    selected: Boolean,
+    onPlay: () -> Unit,
+    onPick: () -> Unit,
+    modifier: Modifier = Modifier,
+    playlist: Playlist? = null,
+    end: (@Composable () -> Unit)? = null,
+) {
     Row(
-        Modifier
+        modifier
             .fillMaxWidth()
             .background(if (selected) Palette.card else Color.Transparent)
             .combinedClickable(onClick = { if (selecting) onPick() else onPlay() }, onLongClick = onPick)
@@ -199,7 +217,8 @@ private fun TrackRow(vm: AppViewModel, track: MediaItem, within: GroupBy?, playi
         }
         if (track.favorite) Icon(Icons.Filled.Favorite, "В избранном", Modifier.size(16.dp), tint = Palette.danger)
         if (track.durationMs > 0) Text(clock(track.durationMs), Modifier.padding(start = 8.dp), style = MaterialTheme.typography.bodySmall)
-        if (selecting) Box(Modifier.size(48.dp)) else TrackMenu(vm, track, within)
+        if (!selecting) TrackMenu(vm, track, within, playlist) else if (end == null) Box(Modifier.size(48.dp))
+        end?.invoke()
     }
 }
 
@@ -219,7 +238,7 @@ private fun TrackCover(track: MediaItem, icon: ImageVector, shape: Shape, over: 
 }
 
 @Composable
-private fun TrackMenu(vm: AppViewModel, track: MediaItem, within: GroupBy?) {
+private fun TrackMenu(vm: AppViewModel, track: MediaItem, within: GroupBy?, playlist: Playlist?) {
     val context = LocalContext.current
     var open by remember { mutableStateOf(false) }
     fun show(by: GroupBy, title: String) = vm.open(Screen.Tracks(by, track.groupKey(by), title))
@@ -229,6 +248,8 @@ private fun TrackMenu(vm: AppViewModel, track: MediaItem, within: GroupBy?) {
             DropdownMenuItem({ Text("Играть следующим") }, { open = false; vm.music.enqueue(listOf(track), next = true); vm.notify("Будет следующим") })
             DropdownMenuItem({ Text("В конец очереди") }, { open = false; vm.music.enqueue(listOf(track), next = false); vm.notify("Добавлено в очередь") })
             DropdownMenuItem({ Text(if (track.favorite) "Убрать из избранного" else "В избранное") }, { open = false; vm.favorite(listOf(track.id), !track.favorite) })
+            DropdownMenuItem({ Text("В плейлист…") }, { open = false; vm.forPlaylist = listOf(track.id) })
+            if (playlist != null) DropdownMenuItem({ Text("Убрать из плейлиста") }, { open = false; vm.removeFromPlaylist(playlist.id, listOf(track.id)) })
             if (within != GroupBy.Artist && track.artist.isNotEmpty()) DropdownMenuItem({ Text("К исполнителю") }, { open = false; show(GroupBy.Artist, track.artist) })
             if (within != GroupBy.Album && track.album.isNotEmpty()) DropdownMenuItem({ Text("К альбому") }, { open = false; show(GroupBy.Album, track.album) })
             if (within != GroupBy.Folder) DropdownMenuItem({ Text("К папке") }, { open = false; show(GroupBy.Folder, track.bucket) })
@@ -264,6 +285,7 @@ private fun GroupRow(vm: AppViewModel, by: GroupBy, group: FileGroup) {
                 DropdownMenuItem({ Text("Играть") }, { menu = false; vm.music.playAll(group.items, shuffled = false) })
                 DropdownMenuItem({ Text("Вперемешку") }, { menu = false; vm.music.playAll(group.items, shuffled = true) })
                 DropdownMenuItem({ Text("В конец очереди") }, { menu = false; vm.music.enqueue(group.items, next = false); vm.notify("Добавлено в очередь") })
+                DropdownMenuItem({ Text("В плейлист…") }, { menu = false; vm.forPlaylist = group.items.map { it.id } })
                 if (by == GroupBy.Folder) {
                     DropdownMenuItem({ Text(if (stories) "Не использовать в сторис" else "Использовать в сторис") }, { menu = false; vm.setFolderStories(group.key, !stories) })
                 }

@@ -2,11 +2,13 @@
 
 use crate::catalog::{self, item_json, Catalog, Details, MediaItem, TownQuery};
 use crate::faces::{self, FaceDb};
+use crate::playlists::{Edit, Playlist};
 use crate::prefs::MusicPrefs;
 use crate::similar::{self, Look};
 use crate::store::{self, Store};
 use crate::stories;
-use crate::words::Words;
+use crate::texts::{Stamp, Texts};
+use crate::words::{tidy, Words};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -26,6 +28,7 @@ struct State {
     seen: HashMap<String, i64>,
     /// The file with the music that was chosen for a story; empty for silence.
     story_music: HashMap<String, String>,
+    playlists: Vec<Playlist>,
 }
 
 /// Files stay in the trash this long.
@@ -35,6 +38,8 @@ const DAY_MS: i64 = 86_400_000;
 const EARLIEST_PHOTO: i64 = 631_152_000_000;
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
+/// Locked on its own: a long search must not hold up the lists. Never lock STATE while holding it.
+static TEXTS: Mutex<Option<Texts>> = Mutex::new(None);
 
 fn lock() -> MutexGuard<'static, Option<State>> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
@@ -134,15 +139,21 @@ pub fn setup(data_dir: &str) -> ApiResult {
     let trash_epoch = loaded.store.trash_epoch(now_ms())?;
     let seen = loaded.store.load_meta("stories_seen");
     let story_music = loaded.store.load_meta("story_music");
+    let playlists = loaded.store.load_meta("playlists");
     *guard = Some(State {
         seen,
         story_music,
+        playlists,
         store: loaded.store,
         catalog: loaded.catalog,
         prefs: loaded.prefs,
         faces: loaded.faces,
         trash_epoch,
     });
+    let mut texts = TEXTS.lock().unwrap_or_else(|e| e.into_inner());
+    *texts = None;
+    // Without it only the search inside documents is missing.
+    *texts = Texts::open(Path::new(data_dir)).ok();
     Ok(json!({ "ok": true, "cached": count, "warning": loaded.warning }))
 }
 
@@ -155,6 +166,9 @@ pub fn ingest_catalog(payload: &str) -> ApiResult {
     if relink {
         state.faces.follow(&diff.renamed, &diff.forgotten);
         state.prefs.follow(&diff.renamed);
+    }
+    if state.playlists.iter_mut().fold(false, |any, p| p.follow(&diff.renamed) || any) {
+        state.store.save_meta("playlists", &state.playlists)?;
     }
     state.store.save_scan(&diff, relink.then_some((&state.faces, &state.prefs)))?;
     // A file that cannot be deleted stays in the trash and is tried again next time.
@@ -758,6 +772,101 @@ pub fn words(id: &str) -> ApiResult {
     Ok(json!({ "known": words.is_some(), "text": words.map_or("", |w| w.text.as_str()), "path": item.path, "mtime": item.mtime, "size": item.size }))
 }
 
+/// Text that was read from a picture, with every word in letters of one alphabet.
+pub fn tidy_words(text: &str) -> ApiResult {
+    Ok(json!({ "text": tidy(text) }))
+}
+
+fn with_texts<T>(work: impl FnOnce(&Texts) -> Result<T, String>) -> Result<T, String> {
+    let guard = TEXTS.lock().unwrap_or_else(|e| e.into_inner());
+    work(guard.as_ref().ok_or("Поиск внутри документов недоступен")?)
+}
+
+fn stamp(item: &MediaItem) -> Stamp {
+    Stamp { mtime: item.mtime, size: item.size as i64 }
+}
+
+/// The next document to be read, the newest first. Asking for it counts as an attempt to read it.
+pub fn next_text() -> ApiResult {
+    let guard = state_mut()?;
+    let catalog = &guard.as_ref().unwrap().catalog;
+    with_texts(|texts| {
+        let known = texts.known()?;
+        let waiting: Vec<&MediaItem> = catalog
+            .items
+            .iter()
+            .filter(|i| i.kind == "document" && !i.trashed && !i.hidden && known.get(&i.id) != Some(&stamp(i)))
+            .collect();
+        let Some(item) = waiting.iter().max_by_key(|i| i.mtime) else {
+            let ids = catalog.items.iter().chain(&catalog.missing).filter(|i| i.kind == "document").map(|i| i.id.as_str()).collect();
+            texts.keep(&ids)?;
+            return Ok(json!({ "left": 0 }));
+        };
+        texts.begin(&item.id, stamp(item))?;
+        Ok(json!({ "left": waiting.len(), "id": item.id, "path": item.path, "mtime": item.mtime, "size": item.size }))
+    })
+}
+
+#[derive(serde::Deserialize)]
+struct ReadText {
+    id: String,
+    mtime: i64,
+    size: i64,
+    pages: Vec<String>,
+}
+
+pub fn save_text(payload: &str) -> ApiResult {
+    let read: ReadText = serde_json::from_str(payload).map_err(|e| format!("bad text: {e}"))?;
+    with_texts(|texts| texts.save(&read.id, Stamp { mtime: read.mtime, size: read.size }, &read.pages))?;
+    Ok(json!({ "ok": true }))
+}
+
+/// The pages of a document; `known` is false if this version of the file was not read yet.
+pub fn text_pages(id: &str, mtime: i64, size: i64) -> ApiResult {
+    let pages = with_texts(|texts| texts.pages(id, Stamp { mtime, size }))?;
+    Ok(json!({ "known": pages.is_some(), "pages": pages.unwrap_or_default() }))
+}
+
+pub fn find_texts(query: &str) -> ApiResult {
+    Ok(json!({ "found": with_texts(|texts| texts.find(query))? }))
+}
+
+pub fn playlists() -> ApiResult {
+    let guard = state_mut()?;
+    Ok(json!({ "playlists": guard.as_ref().unwrap().playlists }))
+}
+
+/// Changes a playlist, or makes a new one if `id` is empty. `payload` is an [`Edit`].
+pub fn edit_playlist(id: &str, payload: &str) -> ApiResult {
+    let edit: Edit = serde_json::from_str(payload).map_err(|e| format!("bad playlist: {e}"))?;
+    let mut guard = state_mut()?;
+    let state = guard.as_mut().unwrap();
+    let mut lists = state.playlists.clone();
+    if id.is_empty() {
+        let mut stamp = now_ms();
+        while lists.iter().any(|p| p.id == stamp.to_string()) {
+            stamp += 1;
+        }
+        lists.push(Playlist { id: stamp.to_string(), name: "Плейлист".into(), tracks: Vec::new() });
+    }
+    let list = if id.is_empty() { lists.last_mut() } else { lists.iter_mut().find(|p| p.id == id) };
+    let list = list.ok_or("Плейлист не найден")?;
+    let added = list.apply(edit);
+    let id = list.id.clone();
+    state.store.save_meta("playlists", &lists)?;
+    state.playlists = lists;
+    Ok(json!({ "id": id, "added": added }))
+}
+
+pub fn delete_playlist(id: &str) -> ApiResult {
+    let mut guard = state_mut()?;
+    let state = guard.as_mut().unwrap();
+    let lists: Vec<Playlist> = state.playlists.iter().filter(|p| p.id != id).cloned().collect();
+    state.store.save_meta("playlists", &lists)?;
+    state.playlists = lists;
+    Ok(json!({ "ok": true }))
+}
+
 pub fn similar() -> ApiResult {
     // Compared outside the lock: the lists on the screen must not wait for it.
     let items: Vec<MediaItem> = {
@@ -1172,6 +1281,37 @@ mod tests {
         ingest_catalog(&scan(8)).unwrap();
         assert_eq!(find("чек"), 0);
         assert_eq!(pending_words(9).unwrap()["left"], 3);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn documents_are_read_once_and_playlists_stay() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp();
+        start(&dir);
+        let scan = |mtime: i64| {
+            let file = |id: &str, kind: &str, at: i64| json!({"id": id, "path": format!("/{id}"), "name": id, "kind": kind, "size": 5, "mtime": at});
+            json!({ "items": [file("d:1", "document", mtime), file("d:2", "document", 3), file("a:1", "audio", 1)] }).to_string()
+        };
+        ingest_catalog(&scan(7)).unwrap();
+        let first = next_text().unwrap();
+        assert_eq!((&first["id"], &first["left"]), (&json!("d:1"), &json!(2)));
+        let save = |id: &str, mtime: i64, text: &str| save_text(&json!({"id": id, "mtime": mtime, "size": 5, "pages": ["", text]}).to_string()).unwrap();
+        save("d:1", 7, "Договор");
+        save("d:2", 3, "");
+        assert_eq!(next_text().unwrap()["left"], 0);
+        let list = edit_playlist("", r#"{"name": "Дорога", "add": ["a:1"]}"#).unwrap();
+        start(&dir);
+        assert_eq!(playlists().unwrap()["playlists"][0]["tracks"], json!(["a:1"]));
+        assert_eq!(find_texts("договор").unwrap()["found"][0]["page"], 1);
+        assert_eq!(text_pages("d:1", 7, 5).unwrap()["pages"], json!(["", "Договор"]));
+        // A changed file is read again.
+        ingest_catalog(&scan(8)).unwrap();
+        assert_eq!(next_text().unwrap()["id"], "d:1");
+        assert!(edit_playlist("nobody", "{}").is_err());
+        delete_playlist(list["id"].as_str().unwrap()).unwrap();
+        start(&dir);
+        assert_eq!(playlists().unwrap()["playlists"], json!([]));
         let _ = fs::remove_dir_all(dir);
     }
 

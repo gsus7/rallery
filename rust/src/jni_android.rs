@@ -501,6 +501,86 @@ pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_words<'l>(
     ret(&mut env, api::run(|| api::words(&id)))
 }
 
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_nextText<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+) -> jstring {
+    ret(&mut env, api::run(|| api::next_text()))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_saveText<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    payload: JString<'l>,
+) -> jstring {
+    let payload = arg(&mut env, &payload);
+    ret(&mut env, api::run(|| api::save_text(&payload)))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_textPages<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    id: JString<'l>,
+    mtime: jlong,
+    size: jlong,
+) -> jstring {
+    let id = arg(&mut env, &id);
+    ret(&mut env, api::run(|| api::text_pages(&id, mtime, size)))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_findTexts<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    query: JString<'l>,
+) -> jstring {
+    let query = arg(&mut env, &query);
+    ret(&mut env, api::run(|| api::find_texts(&query)))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_playlists<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+) -> jstring {
+    ret(&mut env, api::run(|| api::playlists()))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_editPlaylist<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    id: JString<'l>,
+    payload: JString<'l>,
+) -> jstring {
+    let id = arg(&mut env, &id);
+    let payload = arg(&mut env, &payload);
+    ret(&mut env, api::run(|| api::edit_playlist(&id, &payload)))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_deletePlaylist<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    id: JString<'l>,
+) -> jstring {
+    let id = arg(&mut env, &id);
+    ret(&mut env, api::run(|| api::delete_playlist(&id)))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_tidyWords<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    text: JString<'l>,
+) -> jstring {
+    let text = arg(&mut env, &text);
+    ret(&mut env, api::run(|| api::tidy_words(&text)))
+}
+
 /// Nine numbers for every line: x and y of its four corners, then its row.
 #[no_mangle]
 pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_textLines<'l>(

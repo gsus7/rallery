@@ -14,7 +14,7 @@ android {
         minSdk = 26
         targetSdk = 35
         // Finished release (0 while in beta), features, fixes. The same number is in rust/Cargo.toml and README.md.
-        versionName = "0.3.0"
+        versionName = "0.4.0"
         versionCode = versionName!!.split('.').fold(0) { code, part -> code * 100 + part.toInt() }
     }
 
@@ -59,6 +59,8 @@ android {
                 "META-INF/NOTICE",
                 "META-INF/NOTICE.txt",
                 "META-INF/INDEX.LIST",
+                // Tables of ciphers that PdfBox brings along and never uses.
+                "org/bouncycastle/pqc/**",
             )
         }
     }
@@ -119,6 +121,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.9.0")
     implementation("org.tensorflow:tensorflow-lite:2.16.1")
     implementation("com.google.zxing:core:3.5.3")
+    implementation("com.tom-roush:pdfbox-android:2.0.27.0")
     implementation("org.apache.poi:poi:5.2.5")
     implementation("org.apache.poi:poi-ooxml:5.2.5")
     implementation("org.apache.poi:poi-scratchpad:5.2.5")

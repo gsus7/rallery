@@ -115,6 +115,19 @@ class TextReader(private val context: Context) {
         }
     }
 
+    /** The same for a picture that is not in a file; it stays with the caller. */
+    suspend fun read(picture: Bitmap): String = withContext(Dispatchers.Default) {
+        mutex.withLock {
+            val models = models ?: load().also { models = it }
+            try {
+                read(models, picture) { ensureActive() }
+            } catch (e: OutOfMemoryError) {
+                Log.w("TextReader", "No memory for a page")
+                ""
+            }
+        }
+    }
+
     suspend fun close() = mutex.withLock {
         models?.run {
             detector.close()

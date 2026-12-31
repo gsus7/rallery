@@ -23,6 +23,7 @@ import com.winegrower.rallery.core.GroupBy
 import com.winegrower.rallery.core.MediaItem
 import com.winegrower.rallery.core.MediaRepository
 import com.winegrower.rallery.core.PersonItem
+import com.winegrower.rallery.core.Playlist
 import com.winegrower.rallery.core.SimilarGroup
 import com.winegrower.rallery.core.StoryItem
 import com.winegrower.rallery.core.canReadPlace
@@ -68,7 +69,11 @@ sealed interface Screen {
     data class Tracks(val by: GroupBy, val key: String, val title: String) : Screen
     data class Viewer(val ids: List<String>, val index: Int) : Screen
     data class Story(val story: StoryItem) : Screen
-    data class Document(val item: MediaItem) : Screen
+    /** With [find], opens where it stands in the text. */
+    data class Document(val item: MediaItem, val find: String? = null) : Screen
+    data class PlaylistTracks(val id: String) : Screen
+    /** Choosing music for a playlist. */
+    data class PlaylistAdd(val id: String) : Screen
     data class Editor(val item: MediaItem) : Screen
     data class CutOut(val item: MediaItem) : Screen
     data object Similar : Screen
@@ -118,6 +123,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var stories by mutableStateOf<List<StoryItem>>(emptyList())
         private set
+    var playlists by mutableStateOf<List<Playlist>>(emptyList())
+        private set
+    /** Tracks to be put into a playlist: the dialog that asks into which one is open. */
+    var forPlaylist by mutableStateOf<List<String>?>(null)
     var people by mutableStateOf<List<PersonItem>>(emptyList())
         private set
     var hiddenPeople by mutableStateOf<List<PersonItem>>(emptyList())
@@ -141,6 +150,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private set
     /** Photos whose text is not searchable yet. */
     var wordsLeft by mutableIntStateOf(0)
+        private set
+    /** Documents whose text is not searchable yet. */
+    var textsLeft by mutableIntStateOf(0)
         private set
     /** The system seems to be hiding where photos were taken. */
     var placesHidden by mutableStateOf(false)
@@ -434,6 +446,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         audio = repo.list("audio", "").items
         stories = runCatching { repo.stories() }.getOrDefault(emptyList())
         showPeople(runCatching { repo.people() }.getOrDefault(emptyList()))
+        playlists = runCatching { repo.playlists() }.getOrDefault(emptyList())
         audioFolders = runCatching { repo.audioFolders() }.getOrDefault(emptyList())
         trash = runCatching { repo.trashList() }.getOrDefault(emptyList())
         hidden = runCatching { repo.hiddenItems() }.getOrDefault(emptyList())
@@ -441,6 +454,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         undated = runCatching { repo.undated() }.getOrDefault(emptyList())
         dataVersion++
     }
+
+    private suspend fun refreshPlaylists() {
+        playlists = repo.playlists()
+    }
+
+    /** Into the playlist with this [id], or into a new one called [name]. */
+    fun addToPlaylist(id: String?, name: String?, tracks: Collection<String>) = act(null, ::refreshPlaylists) {
+        val (_, added) = repo.editPlaylist(id, name, add = tracks)
+        if (tracks.isNotEmpty()) notify(if (added == 0) "Уже есть в плейлисте" else "Добавлено в плейлист: $added")
+    }
+
+    fun removeFromPlaylist(id: String, tracks: Collection<String>) = act("Убрано из плейлиста", ::refreshPlaylists) { repo.editPlaylist(id, remove = tracks) }
+    fun orderPlaylist(id: String, tracks: List<String>) = act(null, ::refreshPlaylists) { repo.editPlaylist(id, order = tracks) }
+    fun renamePlaylist(id: String, name: String) = act(null, ::refreshPlaylists) { repo.editPlaylist(id, name) }
+    fun deletePlaylist(id: String) = act("Плейлист удалён", ::refreshPlaylists) { repo.deletePlaylist(id) }
 
     private suspend fun refreshMusic() {
         audioFolders = repo.audioFolders()
@@ -613,19 +641,46 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Makes the text in photos searchable. This is heavy work: it comes last and gives way to everything else. */
+    /** Makes the text in documents and photos searchable. This is heavy work: it comes last and gives way to everything else. */
     private fun readWords() {
         if (wordsJob?.isActive == true) return
         wordsJob = viewModelScope.launch {
             val power = getApplication<Application>().getSystemService(PowerManager::class.java)
             val battery = getApplication<Application>().getSystemService(BatteryManager::class.java)
+            suspend fun waitForQuiet() {
+                while (!foreground || overlay.let { it != null && it !is Screen.Similar } || power.isPowerSaveMode) delay(500)
+            }
+            // On battery it rests as long as it works, so that the phone stays cool.
+            suspend fun rest(start: Long) = delay(if (battery.isCharging) 20 else SystemClock.elapsedRealtime() - start)
+            // Documents are few and quick, so they do not wait for the faces.
+            suspend fun readDocument(): Boolean {
+                waitForQuiet()
+                var start = SystemClock.elapsedRealtime()
+                val left = try {
+                    repo.readNextDocument {
+                        rest(start)
+                        waitForQuiet()
+                        start = SystemClock.elapsedRealtime()
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w("AppViewModel", "Reading a document failed", e)
+                    null
+                }
+                textsLeft = left ?: 0
+                rest(start)
+                return left != null
+            }
             try {
                 detailsJob?.join()
+                while (readDocument()) Unit
                 faceJob?.join()
                 var shown = SystemClock.elapsedRealtime()
                 var unseen = false
                 do {
-                    while (!foreground || overlay.let { it != null && it !is Screen.Similar } || power.isPowerSaveMode) delay(500)
+                    while (readDocument()) Unit
+                    waitForQuiet()
                     val start = SystemClock.elapsedRealtime()
                     wordsLeft = repo.readNextWords()
                     unseen = true
@@ -634,8 +689,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         shown = SystemClock.elapsedRealtime()
                         unseen = false
                     }
-                    // On battery it rests as long as it works, so that the phone stays cool.
-                    delay(if (battery.isCharging) 20 else SystemClock.elapsedRealtime() - start)
+                    rest(start)
                 } while (wordsLeft > 0)
                 if (unseen && query.isNotEmpty()) refresh()
             } catch (e: CancellationException) {

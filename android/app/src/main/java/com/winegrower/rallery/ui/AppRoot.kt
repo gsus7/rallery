@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -64,6 +65,9 @@ import com.winegrower.rallery.ui.screens.MiniPlayer
 import com.winegrower.rallery.ui.screens.PeopleScreen
 import com.winegrower.rallery.ui.screens.PersonScreen
 import com.winegrower.rallery.ui.screens.PlayerScreen
+import com.winegrower.rallery.ui.screens.PlaylistAddScreen
+import com.winegrower.rallery.ui.screens.PlaylistDialog
+import com.winegrower.rallery.ui.screens.PlaylistScreen
 import com.winegrower.rallery.ui.screens.SimilarScreen
 import com.winegrower.rallery.ui.screens.StoryPlayerScreen
 import com.winegrower.rallery.ui.screens.TracksScreen
@@ -111,6 +115,7 @@ fun AppRoot(vm: AppViewModel = viewModel()) {
         } else {
             Tabs(vm, saved)
         }
+        PlaylistDialog(vm)
         SnackbarHost(
             snack,
             // Above the tabs, and above the player, whose buttons it would cover.
@@ -151,7 +156,7 @@ private fun Overlay(vm: AppViewModel, screen: Screen) {
     when (screen) {
         is Screen.Viewer -> ViewerScreen(vm, screen)
         is Screen.Story -> StoryPlayerScreen(vm, screen.story)
-        is Screen.Document -> DocumentScreen(screen.item, onBack = { vm.back() }) {
+        is Screen.Document -> DocumentScreen(screen.item, vm.repo, screen.find, onBack = { vm.back() }) {
             vm.trash(listOf(screen.item.id))
             vm.back()
         }
@@ -179,6 +184,11 @@ private fun Overlay(vm: AppViewModel, screen: Screen) {
             Box(Modifier.weight(1f)) { TracksScreen(vm, screen) }
             MiniPlayer(vm, Modifier.navigationBarsPadding())
         }
+        is Screen.PlaylistTracks -> Column(Modifier.fillMaxSize()) {
+            Box(Modifier.weight(1f)) { PlaylistScreen(vm, screen.id) }
+            MiniPlayer(vm, Modifier.navigationBarsPadding())
+        }
+        is Screen.PlaylistAdd -> Box(Modifier.navigationBarsPadding().imePadding()) { PlaylistAddScreen(vm, screen.id) }
         else -> {}
     }
 }

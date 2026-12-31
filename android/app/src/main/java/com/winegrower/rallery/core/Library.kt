@@ -55,16 +55,25 @@ fun periodOf(day: LocalDate, today: LocalDate): String = when {
     else -> MONTH.format(day).replaceFirstChar { it.uppercase(RU) }
 }
 
-private fun words(query: String) = query.lowercase().replace('ё', 'е').split(' ').filter { it.isNotBlank() }
+private fun String.hasAll(words: List<String>): Boolean = folded().let { text -> words.all { it in text } }
 
-private fun String.hasAll(words: List<String>): Boolean = lowercase().replace('ё', 'е').let { text -> words.all { it in text } }
+/** Everything about a file that can be searched without opening it. */
+private fun MediaItem.about(): String =
+    "$name ${path.substringAfterLast('/')} $bucket $artist $album ${DATES.format(dayOf(mtime))}".folded()
 
-/** Every word has to be somewhere in the name, folder, tags or date. */
-fun List<MediaItem>.found(query: String): List<MediaItem> {
-    val words = words(query)
+/** Every word has to be somewhere in the name, folder, tags or date, or [inside] the document. */
+fun List<MediaItem>.found(query: String, inside: Map<String, InsideDocument> = emptyMap()): List<MediaItem> {
+    val words = searchWords(query)
     if (words.isEmpty()) return this
-    return filter { "${it.name} ${it.path.substringAfterLast('/')} ${it.bucket} ${it.artist} ${it.album} ${DATES.format(dayOf(it.mtime))}".hasAll(words) }
+    return filter { item ->
+        val about = item.about()
+        val text = inside[item.id]?.words
+        words.withIndex().all { (i, word) -> word in about || text?.getOrNull(i) == true }
+    }
 }
+
+/** Whether [found] needs nothing but the file's name and the like. */
+fun MediaItem.namedLike(query: String): Boolean = about().hasAll(searchWords(query))
 
 enum class GroupBy { Artist, Album, Folder }
 
@@ -103,7 +112,7 @@ fun List<MediaItem>.grouped(by: GroupBy): List<FileGroup> {
 }
 
 fun List<FileGroup>.groupsFound(query: String): List<FileGroup> {
-    val words = words(query)
+    val words = searchWords(query)
     return if (words.isEmpty()) this else filter { "${it.title} ${it.about}".hasAll(words) }
 }
 

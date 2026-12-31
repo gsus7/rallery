@@ -318,13 +318,13 @@ private fun InfoDialog(item: MediaItem, onClose: () -> Unit) {
 }
 
 @Composable
-fun RenameDialog(current: String, onClose: () -> Unit, onOk: (String) -> Unit) {
+fun RenameDialog(current: String, onClose: () -> Unit, title: String = "Переименовать", onOk: (String) -> Unit) {
     var name by remember { mutableStateOf(current) }
     AlertDialog(
         onDismissRequest = onClose,
-        confirmButton = { TextButton(onClick = { onOk(name) }) { Text("Сохранить") } },
+        confirmButton = { TextButton(onClick = { onOk(name) }, enabled = name.isNotBlank()) { Text("Сохранить") } },
         dismissButton = { TextButton(onClick = onClose) { Text("Отмена") } },
-        title = { Text("Переименовать") },
+        title = { Text(title) },
         text = { OutlinedTextField(name, { name = it }, singleLine = true) },
     )
 }

@@ -28,6 +28,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.winegrower.rallery.core.MediaItem
+import com.winegrower.rallery.core.MediaRepository
 import com.winegrower.rallery.core.resolveExternal
 import com.winegrower.rallery.ui.MediaActions
 import com.winegrower.rallery.ui.ZoomableImage
@@ -45,7 +46,7 @@ fun ExternalViewScreen(uri: Uri?, type: String?, onClose: () -> Unit) {
     val result = loaded
     val item = result?.getOrNull()
     if (item?.kind == "document") {
-        DocumentScreen(item, onBack = onClose)
+        DocumentScreen(item, remember { MediaRepository(context.applicationContext) }, onBack = onClose)
         return
     }
     var chrome by remember { mutableStateOf(true) }

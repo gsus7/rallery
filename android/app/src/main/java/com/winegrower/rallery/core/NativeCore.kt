@@ -57,4 +57,12 @@ object NativeCore {
     /** Not JSON: nine numbers for every line of text on the [map], or null. `rust/src/jni_android.rs` describes them. */
     @JvmStatic external fun textLines(map: FloatArray, width: Int, height: Int): FloatArray?
     @JvmStatic external fun saveDetails(payload: String): String
+    @JvmStatic external fun tidyWords(text: String): String
+    @JvmStatic external fun nextText(): String
+    @JvmStatic external fun saveText(payload: String): String
+    @JvmStatic external fun textPages(id: String, mtime: Long, size: Long): String
+    @JvmStatic external fun findTexts(query: String): String
+    @JvmStatic external fun playlists(): String
+    @JvmStatic external fun editPlaylist(id: String, payload: String): String
+    @JvmStatic external fun deletePlaylist(id: String): String
 }

@@ -28,6 +28,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,6 +40,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -45,6 +49,7 @@ import androidx.compose.ui.unit.sp
 import com.winegrower.rallery.core.DocType
 import com.winegrower.rallery.core.FileGroup
 import com.winegrower.rallery.core.GroupBy
+import com.winegrower.rallery.core.InsideDocument
 import com.winegrower.rallery.core.MediaItem
 import com.winegrower.rallery.core.Order
 import com.winegrower.rallery.core.arranged
@@ -54,11 +59,15 @@ import com.winegrower.rallery.core.extension
 import com.winegrower.rallery.core.found
 import com.winegrower.rallery.core.grouped
 import com.winegrower.rallery.core.groupsFound
+import com.winegrower.rallery.core.namedLike
+import com.winegrower.rallery.core.occurrences
 import com.winegrower.rallery.core.sizeText
 import com.winegrower.rallery.ui.AppViewModel
 import com.winegrower.rallery.ui.MediaActions
 import com.winegrower.rallery.ui.Screen
 import com.winegrower.rallery.ui.theme.Palette
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import java.time.format.DateTimeFormatter
 
 private const val ALL = "all"
@@ -89,21 +98,22 @@ fun DocumentsScreen(vm: AppViewModel, folder: Screen.DocumentFolder? = null) {
     }
     // The last file of its kind may have gone.
     val view = if (options.any { it.first == chosen }) chosen else ALL
-    val shown = remember(all, view, query, order, vm.recentDocuments) {
+    val inside by insideDocuments(vm, query.orEmpty())
+    val shown = remember(all, view, query, order, vm.recentDocuments, inside) {
         val part = when (view) {
             ALL, FOLDERS -> all
             RECENT -> all.associateBy { it.path }.let { known -> vm.recentDocuments.mapNotNull(known::get) }
             FAVORITES -> all.filter { it.favorite }
             else -> all.filter { DocType.of(it.path).name == view }
         }
-        part.found(query.orEmpty()).let { if (view == RECENT) it else it.arranged(order) }
+        part.found(query.orEmpty(), inside).let { if (view == RECENT) it else it.arranged(order) }
     }
     var picked by rememberPicked(shown)
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         if (picked.isNotEmpty()) {
             SelectionBar(vm, shown, picked) { picked = emptySet() }
         } else {
-            ListHeader(folder?.name ?: "Документы", query, { query = it }, if (view == FOLDERS) "Название папки" else "Имя, папка или дата", folder?.let { { vm.back() } }) {
+            ListHeader(folder?.name ?: "Документы", query, { query = it }, if (view == FOLDERS) "Название папки" else "Имя, дата или слова из текста", folder?.let { { vm.back() } }) {
                 if (view != RECENT && view != FOLDERS) OrderMenu(ORDERS, order) { order = it }
                 if (folder == null) LibraryMenu(vm)
             }
@@ -118,12 +128,49 @@ fun DocumentsScreen(vm: AppViewModel, folder: Screen.DocumentFolder? = null) {
             }
             return@Column
         }
+        if (!query.isNullOrBlank() && vm.textsLeft > 0) {
+            Text("Ещё читаю документы: ${vm.textsLeft}", Modifier.padding(16.dp, 8.dp), color = Palette.sand, style = MaterialTheme.typography.bodySmall)
+        }
         if (shown.isEmpty()) return@Column Nothing(if (query.isNullOrBlank()) "Документов пока нет" else "Ничего не найдено")
         val state = rememberSaveable(view, order, query, saver = LazyGridState.Saver) { LazyGridState() }
         FileList(shown, order, state, headings = view != RECENT) { item ->
-            DocumentRow(vm, item, showFolder = folder == null, selecting = picked.isNotEmpty(), selected = item.id in picked) { picked = picked.toggled(item.id) }
+            // Found by its name, a document opens where one stopped reading.
+            val text = remember(item, query, inside) { inside[item.id]?.takeUnless { item.namedLike(query.orEmpty()) } }
+            val open = { vm.open(Screen.Document(item, query?.takeIf { text != null })) }
+            DocumentRow(vm, item, text?.to(query.orEmpty()), showFolder = folder == null, selecting = picked.isNotEmpty(), selected = item.id in picked, onOpen = open) { picked = picked.toggled(item.id) }
         }
     }
+}
+
+/** Documents with words of [query] in their text. The last answer stays until the next one is there. */
+@Composable
+private fun insideDocuments(vm: AppViewModel, query: String): State<Map<String, InsideDocument>> {
+    val found = remember { mutableStateOf(emptyMap<String, InsideDocument>()) }
+    // While documents are still being read, looks again now and then.
+    LaunchedEffect(query, vm.documents, (vm.textsLeft + 9) / 10) {
+        if (query.trim().length < 3) {
+            found.value = emptyMap()
+            return@LaunchedEffect
+        }
+        delay(200)
+        found.value = try {
+            vm.repo.findInDocuments(query)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            emptyMap()
+        }
+    }
+    return found
+}
+
+/** The found words stand out in the line. */
+@Composable
+private fun Snippet(text: String, query: String) {
+    val marked = remember(text, query) {
+        AnnotatedString(text, occurrences(text, query).map { AnnotatedString.Range(SpanStyle(color = Palette.rust, fontWeight = FontWeight.Bold), it.first, it.last + 1) })
+    }
+    Text(marked, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
 }
 
 @Composable
@@ -155,12 +202,12 @@ private fun colorOf(type: DocType) = when (type) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun DocumentRow(vm: AppViewModel, item: MediaItem, showFolder: Boolean, selecting: Boolean, selected: Boolean, onPick: () -> Unit) {
+private fun DocumentRow(vm: AppViewModel, item: MediaItem, inside: Pair<InsideDocument, String>?, showFolder: Boolean, selecting: Boolean, selected: Boolean, onOpen: () -> Unit, onPick: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
             .background(if (selected) Palette.card else Color.Transparent)
-            .combinedClickable(onClick = { if (selecting) onPick() else vm.open(Screen.Document(item)) }, onLongClick = onPick)
+            .combinedClickable(onClick = { if (selecting) onPick() else onOpen() }, onLongClick = onPick)
             .padding(start = 16.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -172,6 +219,7 @@ private fun DocumentRow(vm: AppViewModel, item: MediaItem, showFolder: Boolean, 
             // The end of a long name tells files apart as often as its beginning.
             Text(item.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Small(listOfNotNull(DAY.format(dayOf(item.mtime)), sizeText(item.size), item.bucket.takeIf { showFolder && it.isNotEmpty() }).joinToString(" · "))
+            if (inside != null) Snippet(inside.first.snippet, inside.second)
         }
         if (item.favorite) Icon(Icons.Filled.Favorite, "В избранном", Modifier.size(16.dp), tint = Palette.danger)
         if (selecting) Box(Modifier.size(48.dp)) else DocumentMenu(vm, item, showFolder)

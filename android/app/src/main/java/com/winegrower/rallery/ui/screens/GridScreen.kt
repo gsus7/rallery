@@ -245,7 +245,7 @@ private fun MoreMenu(vm: AppViewModel) {
 }
 
 @Composable
-fun SelectionBar(vm: AppViewModel, items: List<MediaItem>, picked: Set<String>, close: () -> Unit) {
+fun SelectionBar(vm: AppViewModel, items: List<MediaItem>, picked: Set<String>, more: @Composable (close: () -> Unit) -> Unit = {}, close: () -> Unit) {
     val context = LocalContext.current
     val chosen = remember(items, picked) { items.filter { it.id in picked } }
     val favorite = chosen.any { !it.favorite }
@@ -283,6 +283,10 @@ fun SelectionBar(vm: AppViewModel, items: List<MediaItem>, picked: Set<String>, 
                 if (chosen.all { it.kind == "image" || it.kind == "video" }) {
                     DropdownMenuItem({ Text("Изменить дату") }, { menu = false; redate = true })
                 }
+                if (chosen.all { it.kind == "audio" }) {
+                    DropdownMenuItem({ Text("В плейлист…") }, { menu = false; vm.forPlaylist = chosen.map { it.id }; close() })
+                }
+                more { menu = false }
                 DropdownMenuItem({ Text(if (hide) "Скрыть" else "Показать") }, { menu = false; vm.hide(picked, hide); close() })
             }
         }

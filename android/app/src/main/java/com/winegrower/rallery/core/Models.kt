@@ -211,6 +211,28 @@ fun parsePeople(raw: String): List<PersonItem> {
     }
 }
 
+/** [page] and [snippet] tell where in the document; [words] which words of the query are inside. */
+data class InsideDocument(val words: List<Boolean>, val page: Int, val snippet: String)
+
+fun parseInside(raw: String): Map<String, InsideDocument> {
+    val found = parseObject(raw).getJSONArray("found")
+    return List(found.length()) { found.getJSONObject(it) }.associate { f ->
+        val words = f.getJSONArray("words")
+        f.getString("id") to InsideDocument(List(words.length()) { words.getBoolean(it) }, f.getInt("page"), f.getString("snippet"))
+    }
+}
+
+/** [tracks] are ids; some of them may be missing for now. */
+data class Playlist(val id: String, val name: String, val tracks: List<String>)
+
+fun parsePlaylists(raw: String): List<Playlist> {
+    val lists = parseObject(raw).getJSONArray("playlists")
+    return List(lists.length()) { lists.getJSONObject(it) }.map { p ->
+        val tracks = p.getJSONArray("tracks")
+        Playlist(p.getString("id"), p.getString("name"), List(tracks.length()) { tracks.getString(it) })
+    }.sortedByName { it.name }
+}
+
 fun idsJson(ids: Collection<String>): String {
     val arr = JSONArray()
     ids.forEach { arr.put(it) }

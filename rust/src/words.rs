@@ -65,7 +65,7 @@ fn twins() -> impl Iterator<Item = &'static (char, char, char)> {
 }
 
 /// Gives every word the letters of one alphabet: the reader takes a letter for its twin now and then.
-fn tidy(text: &str) -> String {
+pub fn tidy(text: &str) -> String {
     let (own, latin) = telling(text);
     text.split_inclusive(char::is_whitespace).map(|word| tidy_word(word, own.cmp(&latin))).collect()
 }

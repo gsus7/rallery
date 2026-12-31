@@ -1,106 +1,179 @@
 package com.winegrower.rallery.docs
 
+import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.pdf.PdfRenderer
-import android.os.ParcelFileDescriptor
 import android.util.Log
-import org.apache.poi.hslf.usermodel.HSLFSlideShow
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.apache.poi.hssf.usermodel.HSSFWorkbook
+import org.apache.poi.hslf.usermodel.HSLFSlideShow
+import org.apache.poi.hslf.usermodel.HSLFTextShape
 import org.apache.poi.hwpf.HWPFDocument
+import org.apache.poi.ss.usermodel.Cell
+import org.apache.poi.ss.usermodel.CellType
+import org.apache.poi.ss.usermodel.DataFormatter
+import org.apache.poi.ss.usermodel.DateUtil
 import org.apache.poi.ss.usermodel.WorkbookFactory
 import org.apache.poi.xslf.usermodel.XMLSlideShow
+import org.apache.poi.xslf.usermodel.XSLFTable
+import org.apache.poi.xslf.usermodel.XSLFTextShape
+import org.apache.poi.xwpf.usermodel.IBodyElement
 import org.apache.poi.xwpf.usermodel.XWPFDocument
+import org.apache.poi.xwpf.usermodel.XWPFParagraph
+import org.apache.poi.xwpf.usermodel.XWPFTable
 import java.io.File
 import java.io.FileInputStream
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import java.util.zip.ZipFile
 
 object DocumentReader {
-    fun readText(file: File): String {
-        val ext = file.extension.lowercase()
-        return try {
-            when (ext) {
-                "txt", "md", "csv", "json", "xml", "html", "log", "rtf" -> file.readText()
-                "docx" -> readDocx(file)
-                "doc" -> FileInputStream(file).use { HWPFDocument(it).documentText }
-                "xlsx", "xls" -> readWorkbook(file)
-                "pptx" -> readPptx(file)
-                "ppt" -> readPpt(file)
-                "epub" -> readZipText(file, listOf(".xhtml", ".html", ".htm"))
-                "fb2" -> file.readText().replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ")
-                "odt", "ods", "odp" -> readZipText(file, listOf("content.xml")).replace(Regex("<[^>]+>"), " ")
-                else -> file.readText()
-            }
-        } catch (e: Throwable) {
-            // Errors too: a huge or unusual document must not take the whole app down.
-            Log.w("DocumentReader", "Cannot read $ext", e)
-            "Не удалось прочитать файл внутри приложения.\n${e.message}\nОткройте его через другое приложение."
-        }
+    /** Fewer letters on a page than this: it must be a picture. */
+    private const val FEW_LETTERS = 10
+    private const val MAX_SCANS = 30
+    /** Enough for small print on an A4 page. */
+    private const val SCAN_WIDTH = 1700
+    private const val MAX_LETTERS = 3_000_000
+    /** Larger files would take too much memory for something that nobody asked for. */
+    private const val MAX_SIZE = 15L * 1024 * 1024
+
+    fun isPdf(name: String) = name.endsWith(".pdf", true)
+
+    fun readText(file: File): String = try {
+        read(file)
+    } catch (e: Throwable) {
+        // Errors too: a huge or unusual document must not take the whole app down.
+        Log.w("DocumentReader", "Cannot read ${file.extension}", e)
+        "Не удалось прочитать файл внутри приложения.\n${e.message}\nОткройте его через другое приложение."
     }
 
-    fun pdfPageCount(file: File): Int =
-        ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
-            PdfRenderer(pfd).use { it.pageCount }
-        }
-
-    fun renderPdfPage(file: File, index: Int, width: Int): Bitmap? =
-        ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
-            PdfRenderer(pfd).use { renderer ->
-                if (index !in 0 until renderer.pageCount) return null
-                renderer.openPage(index).use { page ->
-                    val h = (width.toFloat() / page.width * page.height).toInt().coerceAtLeast(1)
-                    val bmp = Bitmap.createBitmap(width, h, Bitmap.Config.ARGB_8888)
-                    bmp.eraseColor(android.graphics.Color.WHITE)
-                    page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                    bmp
-                }
+    /**
+     * The text to search in, page by page; formats without pages give one. What cannot be read is empty.
+     * [scan] reads pages that are pictures, [onPage] is called before every page and may wait.
+     */
+    suspend fun pages(context: Context, file: File, scan: (suspend (Bitmap) -> String)?, onPage: suspend (index: Int, count: Int) -> Unit): List<String> =
+        withContext(Dispatchers.IO) {
+            try {
+                if (isPdf(file.name)) pdfPages(context, file, scan, onPage) else listOf(if (file.length() > MAX_SIZE) "" else read(file))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Log.w("DocumentReader", "No text in ${file.extension}: $e")
+                emptyList()
             }
         }
 
-    private fun readDocx(file: File): String = FileInputStream(file).use { input ->
-        XWPFDocument(input).use { doc ->
-            doc.paragraphs.joinToString("\n") { it.text }
+    private suspend fun pdfPages(context: Context, file: File, scan: (suspend (Bitmap) -> String)?, onPage: suspend (Int, Int) -> Unit): List<String> {
+        val pages = mutableListOf<String>()
+        var drawn: PdfPages? = null
+        try {
+            PdfText(context, file).use { pdf ->
+                var letters = 0
+                var scans = 0
+                for (index in 0 until pdf.count) {
+                    onPage(index, pdf.count)
+                    var text = try {
+                        pdf.page(index).text
+                    } catch (e: Throwable) {
+                        Log.w("DocumentReader", "Cannot read a page: $e")
+                        ""
+                    }
+                    if (scan != null && scans < MAX_SCANS && text.count { it.isLetter() } < FEW_LETTERS) {
+                        scans++
+                        val from = drawn ?: PdfPages.open(file).also { drawn = it }
+                        from.draw(index, SCAN_WIDTH)?.let { picture ->
+                            val read = scan(picture)
+                            picture.recycle()
+                            if (read.length > text.length) text = read
+                        }
+                    }
+                    pages += text
+                    letters += text.length
+                    if (letters > MAX_LETTERS) break
+                }
+            }
+        } finally {
+            drawn?.close()
         }
+        return pages
+    }
+
+    private fun read(file: File): String = when (file.extension.lowercase()) {
+        "docx" -> readDocx(file)
+        "doc" -> FileInputStream(file).use { input -> HWPFDocument(input).use { it.documentText.replace('\r', '\n').replace('\u0007', '\t') } }
+        "xlsx", "xls" -> readWorkbook(file)
+        "pptx" -> readPptx(file)
+        "ppt" -> readPpt(file)
+        "rtf" -> rtfText(String(file.readBytes(), Charsets.ISO_8859_1))
+        "epub" -> readZip(file) { name -> listOf(".xhtml", ".html", ".htm").any { name.endsWith(it, true) } }
+        "odt", "ods", "odp" -> readZip(file) { it == "content.xml" }
+        "fb2", "html", "htm" -> withoutTags(decode(file.readBytes()))
+        else -> decode(file.readBytes())
+    }
+
+    private fun readDocx(file: File): String = FileInputStream(file).use { input ->
+        XWPFDocument(input).use { doc -> doc.bodyElements.joinToString("\n", transform = ::docxText) }
+    }
+
+    private fun docxText(element: IBodyElement): String = when (element) {
+        is XWPFParagraph -> element.text
+        is XWPFTable -> element.rows.joinToString("\n") { row -> row.tableCells.joinToString("\t") { it.text } }
+        else -> ""
     }
 
     private fun readWorkbook(file: File): String = FileInputStream(file).use { input ->
         val wb = if (file.extension.equals("xls", true)) HSSFWorkbook(input) else WorkbookFactory.create(input)
         wb.use { workbook ->
+            val format = DataFormatter(Locale("ru"))
+            // Shows the results that the file keeps, not the formulas.
+            format.setUseCachedValuesForFormulaCells(true)
             buildString {
-                for (s in 0 until workbook.numberOfSheets) {
-                    val sheet = workbook.getSheetAt(s)
+                for (sheet in workbook) {
                     appendLine("=== ${sheet.sheetName} ===")
-                    for (row in sheet) {
-                        appendLine(row.joinToString("\t") { it.toString() })
-                    }
+                    for (row in sheet) appendLine(row.joinToString("\t") { dateIn(it) ?: format.formatCellValue(it) })
                 }
             }
         }
     }
 
+    /** The usual date format of Excel is month first, whatever the language of the phone. */
+    private fun dateIn(cell: Cell): String? {
+        val type = if (cell.cellType == CellType.FORMULA) cell.cachedFormulaResultType else cell.cellType
+        if (type != CellType.NUMERIC || !DateUtil.isCellDateFormatted(cell)) return null
+        val date = cell.localDateTimeCellValue ?: return null
+        // A time of day without a date is a part of the day zero.
+        val pattern = if (cell.numericCellValue < 1) "HH:mm" else if (date.toLocalTime() == LocalTime.MIDNIGHT) "dd.MM.yyyy" else "dd.MM.yyyy HH:mm"
+        return DateTimeFormatter.ofPattern(pattern).format(date)
+    }
+
+    private fun slides(texts: List<List<String>>) =
+        texts.mapIndexed { i, shapes -> "Слайд ${i + 1}\n${shapes.filter { it.isNotBlank() }.joinToString("\n")}" }.joinToString("\n\n")
+
     private fun readPptx(file: File): String = FileInputStream(file).use { input ->
         XMLSlideShow(input).use { ppt ->
-            ppt.slides.mapIndexed { i, slide ->
-                val text = slide.shapes.joinToString("\n") { shape ->
-                    (shape as? org.apache.poi.xslf.usermodel.XSLFTextShape)?.text.orEmpty()
-                }
-                "Слайд ${i + 1}\n$text"
-            }.joinToString("\n\n")
+            slides(
+                ppt.slides.map { slide ->
+                    slide.shapes.map { shape ->
+                        when (shape) {
+                            is XSLFTextShape -> shape.text
+                            is XSLFTable -> shape.rows.joinToString("\n") { row -> row.cells.joinToString("\t") { it.text } }
+                            else -> ""
+                        }
+                    }
+                },
+            )
         }
     }
 
     private fun readPpt(file: File): String = FileInputStream(file).use { input ->
-        HSLFSlideShow(input).use { ppt ->
-            ppt.slides.mapIndexed { i, slide ->
-                "Слайд ${i + 1}\n${slide.title.orEmpty()}\n${slide.slideNumber}"
-            }.joinToString("\n\n")
-        }
+        HSLFSlideShow(input).use { ppt -> slides(ppt.slides.map { slide -> slide.shapes.map { (it as? HSLFTextShape)?.text.orEmpty() } }) }
     }
 
-    private fun readZipText(file: File, suffixes: List<String>): String = ZipFile(file).use { zip ->
+    private fun readZip(file: File, wanted: (String) -> Boolean): String = ZipFile(file).use { zip ->
         zip.entries().asSequence()
-            .filter { entry -> suffixes.any { entry.name.endsWith(it, true) } }
-            .joinToString("\n\n") { entry ->
-                zip.getInputStream(entry).bufferedReader().readText().replace(Regex("<[^>]+>"), " ")
-            }
+            .filter { wanted(it.name) }
+            .joinToString("\n\n") { entry -> withoutTags(decode(zip.getInputStream(entry).use { it.readBytes() })) }
     }
 }

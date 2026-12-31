@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.filled.MusicNote
@@ -131,6 +132,7 @@ fun PlayerScreen(vm: AppViewModel) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = { vm.back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") }
             Text("Плеер", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+            if (track != null) IconButton(onClick = { vm.forPlaylist = listOf(track.id) }) { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, "В плейлист") }
             IconButton(onClick = { vm.open(Screen.Equalizer) }) { Icon(Icons.Filled.Equalizer, "Эквалайзер") }
         }
         if (track == null) {
