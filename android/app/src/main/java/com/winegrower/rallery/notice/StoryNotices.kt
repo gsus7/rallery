@@ -1,14 +1,12 @@
 package com.winegrower.rallery.notice
 
 import android.annotation.SuppressLint
+import android.app.AlarmManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
-import android.app.job.JobInfo
-import android.app.job.JobParameters
 import android.app.job.JobScheduler
-import android.app.job.JobService
-import android.content.ComponentName
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -29,21 +27,20 @@ import com.winegrower.rallery.core.parseStories
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.time.Duration
+import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
+import java.time.ZoneId
 import java.time.ZonedDateTime
 
 /** Tells about a story once a day at most, also while the app is closed. Off until the user turns it on. */
 class StoryNotices(private val context: Context) {
     private val prefs = context.getSharedPreferences("story_notices", Context.MODE_PRIVATE)
-    private val jobs = context.getSystemService(JobScheduler::class.java)
+    private val alarms = context.getSystemService(AlarmManager::class.java)
 
     val enabled: Boolean get() = prefs.getBoolean("enabled", false)
     val time: LocalTime get() = LocalTime.ofSecondOfDay(prefs.getInt("minutes", 10 * 60) * 60L)
@@ -56,38 +53,35 @@ class StoryNotices(private val context: Context) {
 
     fun set(enabled: Boolean, time: LocalTime = this.time) {
         prefs.edit().putBoolean("offered", true).putBoolean("enabled", enabled).putInt("minutes", time.toSecondOfDay() / 60).apply()
-        JOBS.forEach(jobs::cancel)
-        if (enabled) schedule(JOBS[0])
+        if (enabled) schedule(nextTime(ZonedDateTime.now(), time)) else alarms.cancel(alarm())
     }
 
-    /** The system forgets the plan when the app is stopped by force, and keeps the old moment when the clock or the time zone changes. */
+    /** The system forgets the alarm when the phone restarts or the app is stopped by force, and its moment moves with the clock and the time zone. */
     fun ensure() {
+        // Version 0.9.0 used jobs, which Android 15 may hold back for half an hour.
+        context.getSystemService(JobScheduler::class.java).run { cancel(71); cancel(72) }
         if (!enabled) return
-        val now = ZonedDateTime.now()
-        val planned = prefs.getLong("planned", 0)
-        // One that is due already only waits for the system.
-        val moved = planned > now.toInstant().toEpochMilli() && planned != nextTime(now, time).toInstant().toEpochMilli()
-        if (moved || JOBS.none { jobs.getPendingJob(it) != null }) set(true)
+        val planned = prefs.getLong("planned", 0).takeIf { it > 0 }?.let { Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()) }
+        schedule(timeToPlan(ZonedDateTime.now(), time, planned))
     }
 
-    /** A job must not plan itself anew while it runs, so there are two that take turns. */
-    fun scheduleAfter(job: Int) {
-        if (enabled) schedule(JOBS.first { it != job })
+    fun planNext() {
+        if (enabled) schedule(nextTime(ZonedDateTime.now(), time))
     }
 
-    private fun schedule(job: Int) {
-        val now = ZonedDateTime.now()
-        val next = nextTime(now, time)
-        val wait = Duration.between(now, next).toMillis()
-        prefs.edit().putLong("planned", next.toInstant().toEpochMilli()).apply()
-        jobs.schedule(
-            JobInfo.Builder(job, ComponentName(context, StoryNoticeJob::class.java))
-                .setMinimumLatency(wait)
-                .setOverrideDeadline(wait + 15 * 60_000)
-                .setPersisted(true)
-                .build(),
-        )
+    /** Not to the minute: exact alarms need a permission of their own. */
+    private fun schedule(at: ZonedDateTime) {
+        val millis = at.toInstant().toEpochMilli()
+        prefs.edit().putLong("planned", millis).apply()
+        alarms.setWindow(AlarmManager.RTC_WAKEUP, millis + EARLY, WINDOW, alarm())
     }
+
+    private fun alarm() = PendingIntent.getBroadcast(
+        context,
+        0,
+        Intent(context, StoryNoticeReceiver::class.java).setAction(ACTION_TELL),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
 
     suspend fun tell() {
         if (!enabled || !allowed || !hasAllFilesAccess(context) || !isGoodTime(LocalTime.now(), time)) return
@@ -169,37 +163,30 @@ class StoryNotices(private val context: Context) {
         const val EXTRA_STORY = "story"
         private const val CHANNEL = "stories"
         private const val NOTICE = 7
-        private val JOBS = listOf(71, 72)
+        const val ACTION_TELL = "com.winegrower.rallery.TELL_STORY"
+        /** Some phones (nubia) round alarms down to five minutes, and before the chosen time nothing is told. */
+        private const val EARLY = 5 * 60_000L
+        /** The shortest one that Android 12 and later accept. */
+        private const val WINDOW = 10 * 60_000L
     }
 }
 
-class StoryNoticeJob : JobService() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-
-    override fun onStartJob(params: JobParameters): Boolean {
-        val notices = StoryNotices(this)
+/** Gets the alarm, and also hears when it has to be set again: after a restart, an update or a change of the clock. */
+class StoryNoticeReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val notices = StoryNotices(context.applicationContext)
+        if (intent.action != StoryNotices.ACTION_TELL) return notices.ensure()
         // First of all, so that nothing below can break the chain.
-        notices.scheduleAfter(params.jobId)
-        scope.launch {
+        notices.planNext()
+        val result = goAsync()
+        CoroutineScope(Dispatchers.Default).launch {
             try {
                 notices.tell()
-            } catch (e: CancellationException) {
-                throw e
             } catch (e: Exception) {
-                Log.w("StoryNoticeJob", "No story today", e)
+                Log.w("StoryNotices", "No story today", e)
+            } finally {
+                result.finish()
             }
-            jobFinished(params, false)
         }
-        return true
-    }
-
-    override fun onStopJob(params: JobParameters): Boolean {
-        scope.cancel()
-        return false
-    }
-
-    override fun onDestroy() {
-        scope.cancel()
-        super.onDestroy()
     }
 }

@@ -16,6 +16,10 @@ fun nextTime(now: ZonedDateTime, time: LocalTime): ZonedDateTime {
     return if (today.isAfter(now)) today else now.toLocalDate().plusDays(1).atTime(time).atZone(now.zone)
 }
 
+/** When to tell, if [planned] was the plan so far. One that is due already still has to happen: the phone may have been off. */
+fun timeToPlan(now: ZonedDateTime, time: LocalTime, planned: ZonedDateTime?): ZonedDateTime =
+    if (planned != null && !planned.isAfter(now)) planned else nextTime(now, time)
+
 /** The system may come late, for example when the phone was off: whether it is still a good moment. */
 fun isGoodTime(now: LocalTime, chosen: LocalTime): Boolean {
     val late = now.toSecondOfDay() - chosen.toSecondOfDay()

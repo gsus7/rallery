@@ -22,6 +22,16 @@ class NoticePlanTest {
     }
 
     @Test
+    fun `a missed moment is not lost, a moved clock plans anew`() {
+        val now = ZonedDateTime.parse("2027-01-10T10:20:00+03:00[Europe/Moscow]")
+        val ten = LocalTime.of(10, 0)
+        val tomorrow = now.with(ten).plusDays(1)
+        assertEquals(now.with(ten), timeToPlan(now, ten, now.with(ten)))
+        assertEquals(tomorrow, timeToPlan(now, ten, tomorrow.plusHours(7)))
+        assertEquals(tomorrow, timeToPlan(now, ten, null))
+    }
+
+    @Test
     fun `not before the time and not at night`() {
         val good = { now: String, chosen: String -> isGoodTime(LocalTime.parse(now), LocalTime.parse(chosen)) }
         assertEquals(listOf(false, true, true, false), listOf("09:50", "10:00", "21:59", "22:00").map { good(it, "10:00") })

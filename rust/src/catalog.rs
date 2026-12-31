@@ -110,7 +110,10 @@ impl MediaItem {
         if std::mem::take(&mut self.inferred) {
             self.taken = self.mtime;
         }
-        let told = self.details.as_ref().and_then(|d| d.taken);
+        if self.clock_was_reset(self.taken) {
+            self.taken = self.mtime;
+        }
+        let told = self.told();
         // The system sometimes takes the day a file was copied or received for the day of the photo.
         let wrong = |time: &i64| (time - self.taken).abs() > DAY_MS;
         if let Some(time) = told {
@@ -129,6 +132,20 @@ impl MediaItem {
         }
     }
 
+    /// What the file itself says about its time.
+    fn told(&self) -> Option<i64> {
+        self.details.as_ref().and_then(|d| d.taken).filter(|t| !self.clock_was_reset(*t))
+    }
+
+    /// A GoPro with an empty battery starts again on the first of January, 2016 or earlier.
+    fn clock_was_reset(&self, time: i64) -> bool {
+        let name = self.name.to_lowercase();
+        let digits = ["gopr", "gh", "gx", "gs", "gp"].iter().find_map(|mark| name.strip_prefix(mark));
+        digits.is_some_and(|rest| rest.len() > 4 && rest.as_bytes()[..4].iter().all(u8::is_ascii_digit))
+            && matches!(ymd(time), (2012..=2016, 1, 1))
+            && self.mtime - time > 30 * DAY_MS
+    }
+
     fn taken_is_mtime(&self) -> bool {
         (self.taken - self.mtime).abs() < 2000
     }
@@ -140,7 +157,7 @@ impl MediaItem {
 
     fn knows_day_itself(&self) -> bool {
         self.chosen.is_some()
-            || self.details.as_ref().is_some_and(|d| d.taken.is_some())
+            || self.told().is_some()
             || (!is_received(self) && (self.named.is_some() || (self.dated && !self.inferred && !self.taken_is_mtime())))
     }
 
@@ -742,6 +759,24 @@ mod tests {
         // 2023-11-14 00:00:00 UTC ~= 1_700_000_000
         let (y, m, d) = ymd(1_700_000_000_000);
         assert_eq!((y, m, d), (2023, 11, 14));
+    }
+
+    #[test]
+    fn factory_date_of_a_gopro_is_no_date() {
+        let factory = 1_451_620_000_000i64; // 2016-01-01
+        let item = |name: &str, taken: i64| -> MediaItem {
+            let json = json!({"id": "video:1", "path": "/m/a", "name": name, "kind": "video", "size": 1, "mtime": 1_753_624_965_000i64, "taken": taken, "dated": true});
+            let mut item: MediaItem = serde_json::from_value(json).unwrap();
+            item.apply_details();
+            item
+        };
+        let reset = item("GS010472_1753624924332.mp4", factory);
+        assert!(!reset.knows_day());
+        assert_eq!(reset.taken, reset.mtime);
+        assert!(item("GOPR0427.mp4", 1_730_471_172_000).knows_day());
+        let other = item("party.mp4", factory);
+        assert!(other.knows_day());
+        assert_eq!(other.taken, factory);
     }
 
     fn file(id: &str, path: &str, size: u64) -> MediaItem {
