@@ -450,6 +450,7 @@ pub fn set_dates(payload: &str) -> ApiResult {
         item.apply_details();
         ids.push(id);
     }
+    ids.extend(state.catalog.infer_days());
     state.save_items(&ids)?;
     Ok(json!({ "ok": true }))
 }
@@ -657,8 +658,12 @@ pub fn save_details(payload: &str) -> ApiResult {
         changed += (before != (item.taken, item.lat, item.lon)) as usize;
         ids.push(id);
     }
+    let saved = ids.len();
+    let inferred = state.catalog.infer_days();
+    changed += inferred.len();
+    ids.extend(inferred);
     state.save_items(&ids)?;
-    Ok(json!({ "saved": ids.len(), "changed": changed }))
+    Ok(json!({ "saved": saved, "changed": changed }))
 }
 
 /// Photos without a fingerprint, the newest first.
@@ -1047,6 +1052,48 @@ mod tests {
         set_dates(r#"[{"id": "image:1", "taken": null}]"#).unwrap();
         ingest_catalog(&scan(6)).unwrap();
         assert_eq!(taken(), 1_700_000_000_000i64);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn shots_between_two_of_one_day_are_dated() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp();
+        start(&dir);
+        let (day, copied) = (1_556_960_000_000i64, 1_700_000_000_000i64);
+        let names = ["DSC_0101", "DSC_0102", "DSC_0104", "DSC_0105", "DSC_0109", "DSC_0400", "IMG_0103", "Снимок0103"];
+        let scan = || {
+            let file = |name: &str| json!({"id": name, "path": format!("/d/{name}.jpg"), "name": name, "kind": "image", "size": 5, "mtime": copied});
+            json!({ "items": names.map(file) }).to_string()
+        };
+        let read = |name: &str, taken: Option<i64>| {
+            save_details(&json!([{"id": name, "mtime": copied, "size": 5, "withPlace": true, "taken": taken}]).to_string()).unwrap()
+        };
+        let taken = |name: &str| item(name).unwrap()["taken"].as_i64().unwrap();
+        ingest_catalog(&scan()).unwrap();
+        for name in names {
+            read(name, None);
+        }
+        assert_eq!(undated_items().unwrap()["total"], 8);
+        read("DSC_0101", Some(day));
+        // The next known shot is from another day.
+        read("DSC_0109", Some(day + 2 * DAY_MS));
+        assert_eq!(taken("DSC_0102"), copied);
+        assert_eq!(read("DSC_0105", Some(day + 4000))["changed"], 3);
+        for _ in 0..2 {
+            assert_eq!((taken("DSC_0102"), taken("DSC_0104")), (day + 1000, day + 3000));
+            assert_eq!(item("DSC_0102").unwrap()["inferred"], true);
+            for other in ["DSC_0400", "IMG_0103", "Снимок0103"] {
+                assert_eq!(taken(other), copied);
+            }
+            start(&dir);
+            assert_eq!(ingest_catalog(&scan()).unwrap()["changed"], 0);
+        }
+        // A neighbour that turns out to be from another day takes the guess back, and a date by hand counts more.
+        set_dates(&json!([{"id": "DSC_0104", "taken": day + 9000}, {"id": "DSC_0105", "taken": day + 3 * DAY_MS}]).to_string()).unwrap();
+        assert_eq!((taken("DSC_0102"), taken("DSC_0104")), (day + 3000, day + 9000));
+        set_dates(&json!([{"id": "DSC_0104", "taken": null}]).to_string()).unwrap();
+        assert_eq!((taken("DSC_0102"), item("DSC_0102").unwrap()["inferred"].clone()), (copied, Value::Null));
         let _ = fs::remove_dir_all(dir);
     }
 

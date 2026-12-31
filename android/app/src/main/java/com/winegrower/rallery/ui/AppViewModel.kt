@@ -33,6 +33,7 @@ import com.winegrower.rallery.editor.CutOutSession
 import com.winegrower.rallery.editor.EditorSession
 import com.winegrower.rallery.editor.MediaEditor
 import com.winegrower.rallery.editor.StickerStore
+import com.winegrower.rallery.editor.StoryFilm
 import com.winegrower.rallery.faces.FaceIndexer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -77,6 +78,9 @@ sealed interface Screen {
     /** Photos chosen on the map. */
     data class Place(val title: String, val ids: List<String>) : Screen
 }
+
+/** A story being saved as a video; [file] is there when it is done. */
+data class Film(val progress: Float, val file: File? = null)
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     val repo = MediaRepository(app)
@@ -155,6 +159,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var detailsJob: Job? = null
     private var similarJob: Job? = null
     private var wordsJob: Job? = null
+    private var filmJob: Job? = null
+    var film by mutableStateOf<Film?>(null)
+        private set
 
     init {
         val ctx = getApplication<Application>()
@@ -479,6 +486,34 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun resetDates(items: List<MediaItem>) = act("Дата взята из файла") {
         repo.setDates(items.associate { it.id to null })
         repo.rescan()
+    }
+
+    fun saveFilm(title: String, items: List<MediaItem>, music: String?) {
+        if (film != null) return
+        film = Film(0f)
+        filmJob = viewModelScope.launch {
+            try {
+                if (items.size > StoryFilm.MAX_PAGES) notify("В видео войдут первые ${StoryFilm.MAX_PAGES} фото")
+                val file = StoryFilm.save(getApplication(), title, items.take(StoryFilm.MAX_PAGES), music) { film = Film(it) }
+                repo.notifyMedia(listOf(file.absolutePath))
+                film = Film(1f, file)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("AppViewModel", "Saving a story failed", e)
+                film = null
+                notify(if (e is IllegalStateException && e.message != null) e.message!! else "Не удалось сохранить видео")
+            } catch (e: OutOfMemoryError) {
+                film = null
+                notify("Не хватает памяти для видео")
+            }
+        }
+    }
+
+    /** Closes the message about a finished video, or gives up on an unfinished one. */
+    fun closeFilm() {
+        filmJob?.cancel()
+        film = null
     }
 
     fun chooseStoryMusic(story: StoryItem, path: String?) {

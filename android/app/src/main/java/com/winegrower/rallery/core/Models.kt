@@ -30,6 +30,8 @@ data class MediaItem(
     val daysLeft: Int = 0,
     /** The date was set by hand. */
     val chosen: Boolean = false,
+    /** The date comes from the shots before and after. */
+    val inferred: Boolean = false,
 )
 
 data class FolderItem(
@@ -98,6 +100,7 @@ fun JSONObject.toMediaItem(): MediaItem = MediaItem(
     originalPath = optStringOrEmpty("originalPath"),
     daysLeft = optInt("daysLeft"),
     chosen = optBoolean("chosen"),
+    inferred = optBoolean("inferred"),
 )
 
 fun parseObject(raw: String): JSONObject {

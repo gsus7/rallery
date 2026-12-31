@@ -21,8 +21,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -39,6 +42,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
@@ -51,6 +55,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -67,6 +72,8 @@ import com.winegrower.rallery.audio.PLAYBACK_AUDIO
 import com.winegrower.rallery.core.MediaItem
 import com.winegrower.rallery.core.StoryItem
 import com.winegrower.rallery.ui.AppViewModel
+import com.winegrower.rallery.ui.Film
+import com.winegrower.rallery.ui.MediaActions
 import com.winegrower.rallery.ui.theme.Palette
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -141,6 +148,7 @@ fun StoryPlayerScreen(vm: AppViewModel, story: StoryItem) {
     var musicPath by rememberSaveable { mutableStateOf(story.musicPath) }
     // The page waits while music is chosen, but the music plays on: it has to be heard.
     var choosing by rememberSaveable { mutableStateOf(false) }
+    val filming = vm.film != null
     val music = remember(musicPath) {
         musicPath?.let { path ->
             ExoPlayer.Builder(context).setAudioAttributes(PLAYBACK_AUDIO, true).build().apply {
@@ -156,7 +164,8 @@ fun StoryPlayerScreen(vm: AppViewModel, story: StoryItem) {
         onStopOrDispose { visible = false }
     }
     DisposableEffect(music) { onDispose { music?.release() } }
-    LaunchedEffect(music, paused, visible) { music?.playWhenReady = !paused && visible }
+    LaunchedEffect(music, paused, visible, filming) { music?.playWhenReady = !paused && visible && !filming }
+    val waiting by rememberUpdatedState(choosing || filming)
 
     // Half of it is enough: whoever leaves then has seen what it is about. A slideshow is no story.
     val seen = items.isNotEmpty() && (wanted + 1) * 2 >= items.size && story.id != "slideshow"
@@ -182,7 +191,7 @@ fun StoryPlayerScreen(vm: AppViewModel, story: StoryItem) {
         var last = withFrameMillis { it }
         while (played < length) {
             val now = withFrameMillis { it }
-            if (!held && !choosing && visible) played += now - last
+            if (!held && !waiting && visible) played += now - last
             last = now
             progress = played / length.toFloat()
         }
@@ -206,7 +215,7 @@ fun StoryPlayerScreen(vm: AppViewModel, story: StoryItem) {
     ) {
         for (slide in listOfNotNull(leaving, shown)) {
             key(slide.index) {
-                SlideView(slide, first = leaving == null, playing = slide === shown && !paused && !choosing && visible, silent = music != null) {
+                SlideView(slide, first = leaving == null, playing = slide === shown && !paused && !waiting && visible, silent = music != null) {
                     if (slide === shown) leaving = null
                 }
             }
@@ -228,8 +237,12 @@ fun StoryPlayerScreen(vm: AppViewModel, story: StoryItem) {
                 TextButton(onClick = { vm.back() }) { Text("Закрыть", color = Color.White) }
                 Text(story.title, Modifier.weight(1f), color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 TextButton(onClick = { choosing = true }) { Text("Музыка", color = Color.White) }
+                IconButton(onClick = { vm.saveFilm(story.title, items, musicPath) }, enabled = items.isNotEmpty()) {
+                    Icon(Icons.Filled.Movie, "Сохранить как видео", tint = Color.White)
+                }
             }
         }
+        vm.film?.let { FilmDialog(vm, it) }
         if (choosing) {
             MusicSheet(vm, musicPath, { choosing = false }) { path ->
                 musicPath = path
@@ -237,6 +250,36 @@ fun StoryPlayerScreen(vm: AppViewModel, story: StoryItem) {
             }
         }
     }
+}
+
+@Composable
+private fun FilmDialog(vm: AppViewModel, film: Film) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val file = film.file
+    // A phone that falls asleep would stop the work.
+    DisposableEffect(file == null) {
+        view.keepScreenOn = file == null
+        onDispose { view.keepScreenOn = false }
+    }
+    AlertDialog(
+        onDismissRequest = { if (file != null) vm.closeFilm() },
+        confirmButton = {
+            if (file != null) TextButton(onClick = { MediaActions.shareFile(context, file, "video/mp4"); vm.closeFilm() }) { Text("Поделиться") }
+        },
+        dismissButton = { TextButton(onClick = { vm.closeFilm() }) { Text(if (file == null) "Отмена" else "Закрыть") } },
+        title = { Text(if (file == null) "Собираю видео" else "Видео готово") },
+        text = {
+            Column {
+                if (file == null) {
+                    LinearProgressIndicator(progress = { film.progress }, modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp))
+                    Text("${(film.progress * 100).toInt()}%. Не сворачивайте приложение, пока видео не готово.")
+                } else {
+                    Text("Сохранено в Movies/Rallery: ${file.name}")
+                }
+            }
+        },
+    )
 }
 
 /** Every tap is heard at once; the list stays open until it is closed. */

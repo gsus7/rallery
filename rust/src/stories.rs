@@ -65,7 +65,8 @@ pub fn generate(catalog: &Catalog, prefs: &MusicPrefs, seen: &HashMap<String, i6
         // Without a real date a photo would turn up in the wrong month.
         .filter(|i| i.knows_day() && i.taken <= now_ms + DAY_MS)
         .filter(|i| !is_screenshot(i) && !is_tiny(i))
-        .filter(|i| !i.path.to_lowercase().contains("/."))
+        // A story saved as a video is no memory of its own.
+        .filter(|i| !["/.", "/movies/rallery/"].iter().any(|part| i.path.to_lowercase().contains(part)))
         .collect();
     let (mut today, mut past) = (todays(&pool, now_ms), memories(&pool, now_ms));
     let (new_trips, old_trips): (Vec<_>, Vec<_>) =
@@ -369,6 +370,7 @@ mod tests {
             dated: false,
             named: Some(taken),
             chosen: None,
+            inferred: false,
             details: None,
             look: None,
             words: None,

@@ -271,7 +271,7 @@ object MediaEditor {
         return dest
     }
 
-    private fun unique(dir: File, name: String): File {
+    fun unique(dir: File, name: String): File {
         var file = File(dir, name)
         var i = 1
         val stem = name.substringBeforeLast('.')

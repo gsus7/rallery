@@ -66,6 +66,9 @@ pub struct MediaItem {
     /// The time the user has set by hand; nothing else counts then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chosen: Option<i64>,
+    /// `taken` comes from the shots before and after this one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inferred: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details: Option<Details>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -93,6 +96,9 @@ pub struct Details {
 impl MediaItem {
     /// Fills the gaps left by the system with what the file says.
     pub fn apply_details(&mut self) {
+        if std::mem::take(&mut self.inferred) {
+            self.taken = self.mtime;
+        }
         let told = self.details.as_ref().and_then(|d| d.taken);
         // The system sometimes takes the day a file was copied or received for the day of the photo.
         let wrong = |time: &i64| (time - self.taken).abs() > DAY_MS;
@@ -118,9 +124,13 @@ impl MediaItem {
 
     /// Whether `taken` is known to be the day of the photo, and not of its copying, saving or sending.
     pub fn knows_day(&self) -> bool {
+        self.inferred || self.knows_day_itself()
+    }
+
+    fn knows_day_itself(&self) -> bool {
         self.chosen.is_some()
             || self.details.as_ref().is_some_and(|d| d.taken.is_some())
-            || (!is_received(self) && (self.named.is_some() || (self.dated && !self.taken_is_mtime())))
+            || (!is_received(self) && (self.named.is_some() || (self.dated && !self.inferred && !self.taken_is_mtime())))
     }
 
     /// Whether there is not even a guess at the day, only the time of the file.
@@ -137,6 +147,19 @@ impl MediaItem {
             None => true,
         }
     }
+}
+
+/// Shots further apart by number than this say nothing about those between them.
+const LONGEST_RUN: u32 = 200;
+
+/// Folder, beginning of the name and number of a file that a camera has numbered: DSC_0102.
+fn shot_number(item: &MediaItem) -> Option<((&str, &str, usize), u32)> {
+    let (folder, name) = item.path.rsplit_once('/')?;
+    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    let start = stem.rfind(|c: char| !c.is_ascii_digit()).map_or(0, |i| i + stem[i..].chars().next().map_or(1, char::len_utf8));
+    let digits = &stem[start..];
+    (3..=6).contains(&digits.len()).then_some(())?;
+    Some(((folder, &stem[..start], digits.len()), digits.parse().ok()?))
 }
 
 fn is_zero(value: &i64) -> bool {
@@ -311,6 +334,7 @@ impl Catalog {
         }
 
         self.rebuild_index();
+        self.infer_days();
         let mut ids: HashSet<&str> = HashSet::with_capacity(previous.len());
         for item in self.items.iter().chain(&self.missing) {
             ids.insert(&item.id);
@@ -320,6 +344,46 @@ impl Catalog {
         }
         diff.removed = previous.iter().filter(|p| !ids.contains(p.id.as_str())).map(|p| p.id.clone()).collect();
         diff
+    }
+
+    /// Dates photos of an unknown day by their numbers, if the shots before and after are both from one day.
+    /// Returns the ids of those that changed.
+    pub fn infer_days(&mut self) -> Vec<String> {
+        let shot = |i: &MediaItem| (i.kind == "image" || i.kind == "video") && !i.trashed && i.details.is_some();
+        let lost = |i: &MediaItem| shot(i) && !i.knows_day_itself() && i.named.is_none();
+        let series: HashSet<_> = self.items.iter().filter(|i| lost(i)).filter_map(|i| Some(shot_number(i)?.0)).collect();
+        let mut runs: HashMap<_, Vec<(u32, usize)>> = HashMap::new();
+        for (at, item) in self.items.iter().enumerate().filter(|(_, i)| shot(i)) {
+            if let Some((key, number)) = shot_number(item).filter(|(key, _)| series.contains(key)) {
+                runs.entry(key).or_default().push((number, at));
+            }
+        }
+        let mut found: HashMap<usize, i64> = HashMap::new();
+        for run in runs.values_mut() {
+            run.sort_unstable();
+            let known: Vec<(u32, i64)> =
+                run.iter().filter(|(_, at)| self.items[*at].knows_day_itself()).map(|&(n, at)| (n, self.items[at].taken)).collect();
+            for &(number, at) in run.iter().filter(|(_, at)| lost(&self.items[*at])) {
+                let next = known.partition_point(|k| k.0 < number);
+                let (Some(&(n0, t0)), Some(&(n1, t1))) = (next.checked_sub(1).and_then(|i| known.get(i)), known.get(next)) else { continue };
+                if n1 > number && n1 - n0 <= LONGEST_RUN && t0 <= t1 && local_day(t0) == local_day(t1) {
+                    found.insert(at, t0 + (t1 - t0) * (number - n0) as i64 / (n1 - n0) as i64);
+                }
+            }
+        }
+        let mut changed = Vec::new();
+        for (at, item) in self.items.iter_mut().enumerate() {
+            let before = (item.inferred, item.taken);
+            if let Some(&time) = found.get(&at) {
+                (item.inferred, item.taken) = (true, time);
+            } else if item.inferred && !item.trashed {
+                (item.inferred, item.taken) = (false, item.mtime);
+            }
+            if before != (item.inferred, item.taken) {
+                changed.push(item.id.clone());
+            }
+        }
+        changed
     }
 
     /// `towns` are the towns that the query may mean; photos taken there are found as well.
@@ -467,6 +531,7 @@ pub fn item_json(item: &MediaItem) -> Value {
     };
     put("mediaId", item.media_id != 0, item.media_id.into());
     put("uri", !item.uri.is_empty(), item.uri.as_str().into());
+    put("inferred", item.inferred, true.into());
     put("chosen", item.chosen.is_some(), true.into());
     put("width", item.width != 0, item.width.into());
     put("height", item.height != 0, item.height.into());

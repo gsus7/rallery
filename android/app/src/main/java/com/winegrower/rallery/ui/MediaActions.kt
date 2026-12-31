@@ -1,6 +1,7 @@
 package com.winegrower.rallery.ui
 
 import android.app.WallpaperManager
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
@@ -12,6 +13,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.core.content.FileProvider
 import androidx.print.PrintHelper
+import com.winegrower.rallery.core.Find
 import com.winegrower.rallery.core.MediaItem
 import com.winegrower.rallery.editor.MediaEditor
 import kotlinx.coroutines.Dispatchers
@@ -46,6 +48,33 @@ object MediaActions {
             uris.drop(1).forEach { addItem(ClipData.Item(it)) }
         }
         context.startActivity(Intent.createChooser(intent, "Поделиться"))
+    }
+
+    fun shareFile(context: Context, file: File, mime: String) {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = mime
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            clipData = ClipData.newUri(context.contentResolver, "rallery", uri)
+        }
+        context.startActivity(Intent.createChooser(intent, "Поделиться"))
+    }
+
+    /** Opens what was found in a photo; the dialler only shows the number. False if there is nothing to do or no app for it. */
+    fun use(context: Context, find: Find): Boolean {
+        val intent = when (find.kind) {
+            Find.Kind.Phone -> Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", find.target, null))
+            Find.Kind.Link -> Intent(Intent.ACTION_VIEW, Uri.parse(find.target))
+            Find.Kind.Mail -> Intent(Intent.ACTION_SENDTO, Uri.fromParts("mailto", find.target, null))
+            Find.Kind.Wifi, Find.Kind.Code -> return false
+        }
+        return try {
+            context.startActivity(intent)
+            true
+        } catch (e: ActivityNotFoundException) {
+            false
+        }
     }
 
     fun openWith(context: Context, item: MediaItem) {

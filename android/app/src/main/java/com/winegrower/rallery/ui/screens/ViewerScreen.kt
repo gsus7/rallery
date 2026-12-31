@@ -2,6 +2,7 @@ package com.winegrower.rallery.ui.screens
 
 import android.os.Environment
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,12 +19,18 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.QrCode
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -58,12 +65,16 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import coil.imageLoader
 import com.winegrower.rallery.audio.PLAYBACK_AUDIO
+import com.winegrower.rallery.core.Find
 import com.winegrower.rallery.core.MediaItem
+import com.winegrower.rallery.core.findInText
+import com.winegrower.rallery.core.readCodes
 import com.winegrower.rallery.core.thumbRequest
 import com.winegrower.rallery.ui.AppViewModel
 import com.winegrower.rallery.ui.MediaActions
 import com.winegrower.rallery.ui.Screen
 import com.winegrower.rallery.ui.ZoomableImage
+import com.winegrower.rallery.ui.theme.Palette
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.io.File
@@ -129,7 +140,7 @@ fun ViewerScreen(vm: AppViewModel, screen: Screen.Viewer) {
                             DropdownMenuItem({ Text("На карте") }, { menu = false; vm.open(Screen.Map(item)) })
                         }
                         if (item.kind == "image") {
-                            DropdownMenuItem({ Text("Текст на фото") }, { menu = false; words = item })
+                            DropdownMenuItem({ Text("Текст и QR-коды") }, { menu = false; words = item })
                             DropdownMenuItem({ Text("Вырезать стикер") }, { menu = false; vm.open(Screen.CutOut(item)) })
                             DropdownMenuItem({ Text("Использовать как обои") }, { menu = false; vm.setWallpaper(item) })
                             DropdownMenuItem({ Text("Фото контакта") }, { menu = false; MediaActions.setContactPhoto(context, item) })
@@ -220,6 +231,11 @@ private fun WordsDialog(vm: AppViewModel, item: MediaItem, onClose: () -> Unit) 
     // Null while it is being read.
     var text by remember(item.id) { mutableStateOf<String?>(null) }
     var failed by remember(item.id) { mutableStateOf(false) }
+    var codes by remember(item.id) { mutableStateOf<List<Find>>(emptyList()) }
+    val finds = remember(codes, text) { (codes + findInText(text.orEmpty())).distinctBy { it.kind to it.target.lowercase() } }
+    LaunchedEffect(item.id) {
+        codes = runCatching { readCodes(item.path) }.getOrDefault(emptyList())
+    }
     LaunchedEffect(item.id) {
         val read = vm.wordsOf(item)
         failed = read == null
@@ -231,19 +247,50 @@ private fun WordsDialog(vm: AppViewModel, item: MediaItem, onClose: () -> Unit) 
             if (!text.isNullOrEmpty()) TextButton(onClick = { clipboard.setText(AnnotatedString(text.orEmpty())); onClose() }) { Text("Копировать всё") }
         },
         dismissButton = { TextButton(onClick = onClose) { Text("Закрыть") } },
-        title = { Text("Текст на фото") },
+        title = { Text("Текст и QR-коды") },
         text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+            for (find in finds) FindRow(vm, find)
             when {
                 text == null -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     CircularProgressIndicator(Modifier.size(24.dp))
                     Text("Читаю…")
                 }
                 failed -> Text("Не удалось прочитать")
-                text.isNullOrEmpty() -> Text("Текст не найден")
-                else -> SelectionContainer(Modifier.verticalScroll(rememberScrollState())) { Text(text.orEmpty()) }
+                text.isNullOrEmpty() -> if (codes.isEmpty()) Text("Текст не найден")
+                else -> SelectionContainer(Modifier.padding(top = if (finds.isEmpty()) 0.dp else 12.dp)) { Text(text.orEmpty()) }
+            }
             }
         },
     )
+}
+
+/** A tap uses what was found; the button copies it. */
+@Composable
+private fun FindRow(vm: AppViewModel, find: Find) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    fun copy() {
+        clipboard.setText(AnnotatedString(find.target))
+        vm.notify(if (find.kind == Find.Kind.Wifi) "Пароль скопирован" else "Скопировано")
+    }
+    val (icon, action) = when (find.kind) {
+        Find.Kind.Phone -> Icons.Filled.Call to "Позвонить"
+        Find.Kind.Link -> Icons.Filled.Link to "Открыть"
+        Find.Kind.Mail -> Icons.Filled.Email to "Написать"
+        Find.Kind.Wifi -> Icons.Filled.Wifi to "Скопировать пароль"
+        Find.Kind.Code -> Icons.Filled.QrCode to "Скопировать"
+    }
+    Row(
+        Modifier.fillMaxWidth().clickable(onClickLabel = action) { if (!MediaActions.use(context, find)) copy() }.padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Icon(icon, action, tint = Palette.rust)
+        // Shown in full: one should see where a link leads.
+        Text(find.label, Modifier.weight(1f), color = Palette.sand)
+        IconButton(onClick = ::copy) { Icon(Icons.Filled.ContentCopy, "Скопировать") }
+    }
 }
 
 @Composable
@@ -259,7 +306,7 @@ private fun InfoDialog(item: MediaItem, onClose: () -> Unit) {
                     "Путь: ${item.path}",
                     "Тип: ${item.mime}",
                     "Размер: ${item.size} байт",
-                    "Снято: ${SimpleDateFormat("d MMMM yyyy, HH:mm", Locale("ru")).format(Date(item.taken))}",
+                    "Снято: ${SimpleDateFormat("d MMMM yyyy, HH:mm", Locale("ru")).format(Date(item.taken))}" + if (item.inferred) " (примерно, по соседним кадрам)" else "",
                     "Разрешение: ${item.width}×${item.height}",
                     if (item.durationMs > 0) "Длительность: ${item.durationMs / 1000} с" else "",
                     if (item.lat != null) "GPS: ${item.lat}, ${item.lon}" else "",

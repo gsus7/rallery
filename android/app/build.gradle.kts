@@ -13,8 +13,9 @@ android {
         applicationId = "com.winegrower.rallery"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        // Finished release (0 while in beta), features, fixes. The same number is in rust/Cargo.toml and README.md.
+        versionName = "0.2.0"
+        versionCode = versionName!!.split('.').fold(0) { code, part -> code * 100 + part.toInt() }
     }
 
     // One APK per processor type: the native libraries are most of the size.
@@ -117,6 +118,7 @@ dependencies {
     implementation("com.google.mlkit:face-detection:16.1.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.9.0")
     implementation("org.tensorflow:tensorflow-lite:2.16.1")
+    implementation("com.google.zxing:core:3.5.3")
     implementation("org.apache.poi:poi:5.2.5")
     implementation("org.apache.poi:poi-ooxml:5.2.5")
     implementation("org.apache.poi:poi-scratchpad:5.2.5")
