@@ -107,6 +107,19 @@ class MediaRepository(private val context: Context) {
         path
     }
 
+    /** Sets dates by hand; null goes back to the date of the file, which the next scan finds. */
+    suspend fun setDates(dates: Map<String, Long?>) = withContext(Dispatchers.IO) {
+        val payload = JSONArray(dates.map { (id, taken) -> JSONObject().put("id", id).put("taken", taken ?: JSONObject.NULL) })
+        parseObject(NativeCore.setDates(payload.toString()))
+    }
+
+    suspend fun undated() = withContext(Dispatchers.IO) { parsePage(NativeCore.undatedItems()).items }
+
+    /** [path] is the file with the music, null means silence. */
+    suspend fun setStoryMusic(id: String, path: String?) = withContext(Dispatchers.IO) {
+        parseObject(NativeCore.setStoryMusic(id, path.orEmpty()))
+    }
+
     /** A watched story is not offered again soon. */
     suspend fun storySeen(id: String) = withContext(Dispatchers.IO) {
         parseObject(NativeCore.storySeen(id, System.currentTimeMillis()))

@@ -13,6 +13,8 @@ import org.json.JSONObject
 import java.io.File
 
 class MediaScanner(private val context: Context) {
+    private val dates = NameDates()
+
     fun scan(): String {
         val items = JSONArray()
         val seen = HashSet<String>()
@@ -54,6 +56,7 @@ class MediaScanner(private val context: Context) {
                 val name = c.str(MediaStore.Images.Media.DISPLAY_NAME) ?: File(path).name
                 val mtime = c.lng(MediaStore.Images.Media.DATE_MODIFIED) * 1000
                 val taken = knownDate(c.lng(MediaStore.Images.Media.DATE_TAKEN), mtime)
+                val named = dates.of(path, name, mtime)
                 out.put(
                     item(
                         id = "image:$id",
@@ -66,9 +69,9 @@ class MediaScanner(private val context: Context) {
                         size = c.lng(MediaStore.Images.Media.SIZE),
                         mtime = mtime,
                         // A date inside the file, read later, wins over the name; the last resort is mtime.
-                        taken = if (taken > 0) taken else dateFromName(name, mtime) ?: 0,
+                        taken = if (taken > 0) taken else named ?: 0,
                         dated = taken > 0,
-                        named = dateFromName(name, mtime),
+                        named = named,
                         width = c.int(MediaStore.Images.Media.WIDTH),
                         height = c.int(MediaStore.Images.Media.HEIGHT),
                         duration = 0,
@@ -108,6 +111,7 @@ class MediaScanner(private val context: Context) {
                 val name = c.str(MediaStore.Video.Media.DISPLAY_NAME) ?: File(path).name
                 val mtime = c.lng(MediaStore.Video.Media.DATE_MODIFIED) * 1000
                 val taken = knownDate(c.lng(MediaStore.Video.Media.DATE_TAKEN), mtime)
+                val named = dates.of(path, name, mtime)
                 out.put(
                     item(
                         id = "video:$id",
@@ -120,9 +124,9 @@ class MediaScanner(private val context: Context) {
                         size = c.lng(MediaStore.Video.Media.SIZE),
                         mtime = mtime,
                         // A date inside the file, read later, wins over the name; the last resort is mtime.
-                        taken = if (taken > 0) taken else dateFromName(name, mtime) ?: 0,
+                        taken = if (taken > 0) taken else named ?: 0,
                         dated = taken > 0,
-                        named = dateFromName(name, mtime),
+                        named = named,
                         width = c.int(MediaStore.Video.Media.WIDTH),
                         height = c.int(MediaStore.Video.Media.HEIGHT),
                         duration = c.lng(MediaStore.Video.Media.DURATION),

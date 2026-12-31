@@ -63,6 +63,9 @@ pub struct MediaItem {
     /// The time in the name of the file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub named: Option<i64>,
+    /// The time the user has set by hand; nothing else counts then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chosen: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details: Option<Details>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -100,6 +103,9 @@ impl MediaItem {
         } else if let Some(time) = self.named.filter(|t| self.dated && self.taken_is_mtime() && wrong(t)) {
             self.taken = time;
         }
+        if let Some(time) = self.chosen {
+            self.taken = time;
+        }
         let Some(details) = &self.details else { return };
         if self.lat.is_none() || self.lon.is_none() {
             (self.lat, self.lon) = (details.lat, details.lon);
@@ -112,8 +118,14 @@ impl MediaItem {
 
     /// Whether `taken` is known to be the day of the photo, and not of its copying, saving or sending.
     pub fn knows_day(&self) -> bool {
-        self.details.as_ref().is_some_and(|d| d.taken.is_some())
+        self.chosen.is_some()
+            || self.details.as_ref().is_some_and(|d| d.taken.is_some())
             || (!is_received(self) && (self.named.is_some() || (self.dated && !self.taken_is_mtime())))
+    }
+
+    /// Whether there is not even a guess at the day, only the time of the file.
+    pub fn undated(&self) -> bool {
+        !self.knows_day() && self.named.is_none()
     }
 
     pub fn needs_details(&self, with_place: bool) -> bool {
@@ -263,6 +275,7 @@ impl Catalog {
                 } else {
                     item.favorite = item.favorite || prev.favorite;
                     item.hidden = prev.hidden;
+                    item.chosen = prev.chosen;
                     item.details =
                         prev.details.clone().filter(|d| d.mtime == item.mtime && d.size == item.size);
                     item.look = prev.look.clone().filter(|l| l.mtime == item.mtime && l.size == item.size);
@@ -454,6 +467,7 @@ pub fn item_json(item: &MediaItem) -> Value {
     };
     put("mediaId", item.media_id != 0, item.media_id.into());
     put("uri", !item.uri.is_empty(), item.uri.as_str().into());
+    put("chosen", item.chosen.is_some(), true.into());
     put("width", item.width != 0, item.width.into());
     put("height", item.height != 0, item.height.into());
     put("durationMs", item.duration_ms != 0, item.duration_ms.into());

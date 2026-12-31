@@ -27,6 +27,7 @@ import com.winegrower.rallery.core.canReadPlace
 import com.winegrower.rallery.core.hasAllFilesAccess
 import com.winegrower.rallery.core.optStringOrEmpty
 import com.winegrower.rallery.editor.BackdropFill
+import com.winegrower.rallery.editor.CaptureInfo
 import com.winegrower.rallery.editor.CollageSession
 import com.winegrower.rallery.editor.CutOutSession
 import com.winegrower.rallery.editor.EditorSession
@@ -66,6 +67,7 @@ sealed interface Screen {
     data class Editor(val item: MediaItem) : Screen
     data class CutOut(val item: MediaItem) : Screen
     data object Similar : Screen
+    data object Undated : Screen
     data class Collage(val items: List<MediaItem>) : Screen
     data class Person(val person: PersonItem) : Screen
     data object Equalizer : Screen
@@ -115,6 +117,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var hidden by mutableStateOf<List<MediaItem>>(emptyList())
         private set
     var favorites by mutableStateOf<List<MediaItem>>(emptyList())
+        private set
+    /** Photos and videos whose day nobody knows. */
+    var undated by mutableStateOf<List<MediaItem>>(emptyList())
         private set
     /** Null until they are looked for. */
     var similar by mutableStateOf<List<SimilarGroup>?>(null)
@@ -413,6 +418,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         trash = runCatching { repo.trashList() }.getOrDefault(emptyList())
         hidden = runCatching { repo.hiddenItems() }.getOrDefault(emptyList())
         favorites = runCatching { repo.favorites() }.getOrDefault(emptyList())
+        undated = runCatching { repo.undated() }.getOrDefault(emptyList())
         dataVersion++
     }
 
@@ -458,6 +464,32 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun hide(ids: Collection<String>, value: Boolean) = act(if (value) "Скрыто" else "Показано") {
         repo.setHidden(ids, value)
     }
+    /** [write] puts the dates into the files as well, where they survive a move to another phone. */
+    fun setDates(items: List<MediaItem>, dates: List<Long>, write: Boolean) = act("Дата изменена") {
+        repo.setDates(items.map { it.id }.zip(dates).toMap())
+        if (write) {
+            val failed = withContext(Dispatchers.IO) {
+                items.zip(dates).count { (item, date) -> item.kind != "image" || !CaptureInfo.writeDate(File(item.path), date) }
+            }
+            repo.notifyMedia(items.map { it.path })
+            if (failed > 0) notify("В сами файлы дату записать не удалось: $failed. В Rallery она изменена")
+        }
+    }
+
+    fun resetDates(items: List<MediaItem>) = act("Дата взята из файла") {
+        repo.setDates(items.associate { it.id to null })
+        repo.rescan()
+    }
+
+    fun chooseStoryMusic(story: StoryItem, path: String?) {
+        viewModelScope.launch {
+            runCatching {
+                repo.setStoryMusic(story.id, path)
+                stories = repo.stories()
+            }.onFailure { Log.w("AppViewModel", "Choosing music failed", it) }
+        }
+    }
+
     fun rename(id: String, name: String) = act("Переименовано") { repo.rename(id, name) }
     fun move(id: String, dest: String) = act("Перемещено") { repo.move(id, dest) }
     fun copy(id: String, dest: String) = act("Скопировано") { repo.copy(id, dest) }

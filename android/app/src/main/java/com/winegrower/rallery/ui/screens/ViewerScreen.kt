@@ -91,6 +91,7 @@ fun ViewerScreen(vm: AppViewModel, screen: Screen.Viewer) {
     var menu by remember { mutableStateOf(false) }
     var info by remember { mutableStateOf(false) }
     var rename by remember { mutableStateOf(false) }
+    var redate by remember { mutableStateOf<MediaItem?>(null) }
     var words by remember { mutableStateOf<MediaItem?>(null) }
     var dest by remember { mutableStateOf<String?>(null) }
     val item = items[pager.currentPage.coerceAtMost(items.lastIndex)]
@@ -135,6 +136,7 @@ fun ViewerScreen(vm: AppViewModel, screen: Screen.Viewer) {
                         }
                         DropdownMenuItem({ Text("Копировать") }, { menu = false; dest = "copy" })
                         DropdownMenuItem({ Text("Переместить") }, { menu = false; dest = "move" })
+                        DropdownMenuItem({ Text("Изменить дату") }, { menu = false; redate = item })
                         DropdownMenuItem({ Text("Переименовать") }, { menu = false; rename = true })
                         DropdownMenuItem({ Text("Слайдшоу") }, {
                             menu = false
@@ -174,6 +176,7 @@ fun ViewerScreen(vm: AppViewModel, screen: Screen.Viewer) {
         }
     }
 
+    redate?.let { shown -> DateDialog(vm, listOf(shown), { redate = null }) { redate = null } }
     words?.let { shown -> WordsDialog(vm, shown) { words = null } }
     if (info) InfoDialog(item) { info = false }
     if (rename) RenameDialog(item.name, { rename = false }) { vm.rename(item.id, it); rename = false }

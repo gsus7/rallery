@@ -5,6 +5,7 @@ use crate::faces::{FaceDb, FaceSample, Person};
 use crate::prefs::MusicPrefs;
 use rusqlite::{params, Connection, ErrorCode, OptionalExtension};
 use serde::de::DeserializeOwned;
+use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -220,20 +221,18 @@ impl Store {
         Ok(())
     }
 
-    /// When each story was watched. Not worth an error: at worst some are offered again.
-    pub fn load_seen(&self) -> HashMap<String, i64> {
+    /// Small things that are not worth an error: at worst they are forgotten.
+    pub fn load_meta<T: DeserializeOwned + Default>(&self, key: &str) -> T {
         self.conn
-            .query_row("SELECT value FROM meta WHERE key='stories_seen'", [], |r| r.get::<_, String>(0))
+            .query_row("SELECT value FROM meta WHERE key=?1", [key], |r| r.get::<_, String>(0))
             .ok()
             .and_then(|raw| serde_json::from_str(&raw).ok())
             .unwrap_or_default()
     }
 
-    pub fn save_seen(&self, seen: &HashMap<String, i64>) -> Result<(), String> {
-        let raw = serde_json::to_string(seen).map_err(text)?;
-        self.conn
-            .execute("INSERT OR REPLACE INTO meta(key, value) VALUES('stories_seen', ?1)", [raw])
-            .map_err(text)?;
+    pub fn save_meta(&self, key: &str, value: &impl Serialize) -> Result<(), String> {
+        let raw = serde_json::to_string(value).map_err(text)?;
+        self.conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES(?1, ?2)", [key, &raw]).map_err(text)?;
         Ok(())
     }
 

@@ -24,6 +24,8 @@ struct State {
     trash_epoch: i64,
     /// Watched stories and when that was.
     seen: HashMap<String, i64>,
+    /// The file with the music that was chosen for a story; empty for silence.
+    story_music: HashMap<String, String>,
 }
 
 /// Files stay in the trash this long.
@@ -130,9 +132,11 @@ pub fn setup(data_dir: &str) -> ApiResult {
     let loaded = store::open(Path::new(data_dir))?;
     let count = loaded.catalog.items.len();
     let trash_epoch = loaded.store.trash_epoch(now_ms())?;
-    let seen = loaded.store.load_seen();
+    let seen = loaded.store.load_meta("stories_seen");
+    let story_music = loaded.store.load_meta("story_music");
     *guard = Some(State {
         seen,
+        story_music,
         store: loaded.store,
         catalog: loaded.catalog,
         prefs: loaded.prefs,
@@ -406,7 +410,65 @@ pub fn stories(now_ms_arg: i64, clock_offset: i64) -> ApiResult {
     let guard = state_mut()?;
     let state = guard.as_ref().unwrap();
     let now = if now_ms_arg > 0 { now_ms_arg } else { now_ms() };
-    Ok(stories::generate(&state.catalog, &state.prefs, &state.seen, now))
+    let mut made = stories::generate(&state.catalog, &state.prefs, &state.seen, now);
+    for story in made["stories"].as_array_mut().into_iter().flatten() {
+        let Some(path) = story["id"].as_str().and_then(|id| state.story_music.get(id)) else { continue };
+        // A track that is gone gives way to the usual choice.
+        let track = state.catalog.items.iter().find(|i| i.kind == "audio" && !i.trashed && i.path == *path);
+        if path.is_empty() || track.is_some() {
+            story["musicId"] = json!(track.map(|t| &t.id));
+            story["musicPath"] = json!(track.map(|t| &t.path));
+        }
+    }
+    Ok(made)
+}
+
+/// `path` is the file with the music, or empty for silence.
+pub fn set_story_music(id: &str, path: &str) -> ApiResult {
+    let mut guard = state_mut()?;
+    let state = guard.as_mut().unwrap();
+    state.story_music.insert(id.to_string(), path.to_string());
+    state.store.save_meta("story_music", &state.story_music)?;
+    Ok(json!({ "ok": true }))
+}
+
+#[derive(serde::Deserialize)]
+struct ChosenDate {
+    id: String,
+    /// None goes back to what the file says; the next scan finds that out.
+    taken: Option<i64>,
+}
+
+pub fn set_dates(payload: &str) -> ApiResult {
+    let dates: Vec<ChosenDate> = serde_json::from_str(payload).map_err(|e| format!("bad dates: {e}"))?;
+    let mut guard = state_mut()?;
+    let state = guard.as_mut().unwrap();
+    let mut ids = Vec::new();
+    for ChosenDate { id, taken } in dates {
+        let Some(item) = state.catalog.get_mut(&id) else { continue };
+        item.chosen = taken;
+        item.apply_details();
+        ids.push(id);
+    }
+    state.save_items(&ids)?;
+    Ok(json!({ "ok": true }))
+}
+
+/// Photos and videos that nobody knows the day of.
+pub fn undated_items() -> ApiResult {
+    let guard = state_mut()?;
+    let mut items: Vec<&MediaItem> = guard
+        .as_ref()
+        .unwrap()
+        .catalog
+        .items
+        .iter()
+        .filter(|i| (i.kind == "image" || i.kind == "video") && !i.trashed && !i.hidden && i.undated())
+        // Before the file has been looked into, there is still hope.
+        .filter(|i| i.details.is_some())
+        .collect();
+    items.sort_by(|a, b| b.taken.cmp(&a.taken).then(a.name.cmp(&b.name)));
+    Ok(Catalog::page(&items, 0, usize::MAX))
 }
 
 pub fn story_seen(id: &str, now: i64) -> ApiResult {
@@ -415,7 +477,7 @@ pub fn story_seen(id: &str, now: i64) -> ApiResult {
     // Nothing older matters any more: stories return earlier or never.
     state.seen.retain(|_, at| now - *at < 400 * DAY_MS);
     state.seen.insert(id.to_string(), now);
-    state.store.save_seen(&state.seen)?;
+    state.store.save_meta("stories_seen", &state.seen)?;
     Ok(json!({ "ok": true }))
 }
 
@@ -959,6 +1021,58 @@ mod tests {
         assert_eq!(save_details(&read("image:1", first, true, taken)).unwrap()["saved"], 0);
         assert_eq!(save_details(&read("image:1", first + 5, true, 0)).unwrap()["changed"], 1);
         assert_eq!(item("image:1").unwrap()["taken"], first + 5);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_date_set_by_hand_stays() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp();
+        start(&dir);
+        let scan = |size: i64| {
+            json!({"items": [{"id": "image:1", "path": "/a.jpg", "name": "a.jpg", "kind": "image", "size": size, "mtime": 1_700_000_000_000i64}]}).to_string()
+        };
+        let taken = || item("image:1").unwrap()["taken"].clone();
+        let undated = || undated_items().unwrap()["total"].clone();
+        ingest_catalog(&scan(5)).unwrap();
+        assert_eq!(undated(), 0);
+        save_details(&json!([{"id": "image:1", "mtime": 1_700_000_000_000i64, "size": 5, "withPlace": true}]).to_string()).unwrap();
+        assert_eq!(undated(), 1);
+        set_dates(r#"[{"id": "image:1", "taken": 1500000000000}, {"id": "gone", "taken": 1}]"#).unwrap();
+        assert_eq!((taken(), undated()), (json!(1_500_000_000_000i64), json!(0)));
+        // Through a restart and a change of the file as well.
+        start(&dir);
+        ingest_catalog(&scan(6)).unwrap();
+        assert_eq!((taken(), item("image:1").unwrap()["chosen"].clone()), (json!(1_500_000_000_000i64), json!(true)));
+        set_dates(r#"[{"id": "image:1", "taken": null}]"#).unwrap();
+        ingest_catalog(&scan(6)).unwrap();
+        assert_eq!(taken(), 1_700_000_000_000i64);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_story_keeps_the_music_chosen_for_it() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp();
+        start(&dir);
+        let now = 1_766_275_200_000i64;
+        let mut items: Vec<Value> = (0..5)
+            .map(|n| json!({"id": format!("image:{n}"), "path": format!("/{n}.jpg"), "name": "a", "kind": "image", "taken": now - n * 1000, "mtime": 9, "dated": true, "width": 900, "height": 900}))
+            .collect();
+        items.extend((0..3).map(|n| json!({"id": format!("audio:{n}"), "path": format!("/{n}.mp3"), "name": "a", "kind": "audio"})));
+        ingest_catalog(&json!({ "items": items }).to_string()).unwrap();
+        let first = || stories(now, 0).unwrap()["stories"][0].clone();
+        let id = first()["id"].as_str().unwrap().to_string();
+        assert!(first()["musicPath"].is_string());
+        for n in 0..3 {
+            set_story_music(&id, &format!("/{n}.mp3")).unwrap();
+            start(&dir);
+            assert_eq!(first()["musicId"], format!("audio:{n}"));
+        }
+        set_story_music(&id, "").unwrap();
+        assert!(first()["musicPath"].is_null());
+        set_story_music(&id, "/gone.mp3").unwrap();
+        assert!(first()["musicPath"].is_string());
         let _ = fs::remove_dir_all(dir);
     }
 

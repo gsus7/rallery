@@ -241,6 +241,7 @@ private fun MoreMenu(vm: AppViewModel) {
         IconButton(onClick = { open = true }) { Icon(Icons.Filled.MoreVert, "Ещё") }
         DropdownMenu(open, { open = false }) {
             DropdownMenuItem({ Text("Похожие фото") }, { open = false; vm.open(Screen.Similar) })
+            if (vm.undated.isNotEmpty()) DropdownMenuItem({ Text("Без даты съёмки: ${vm.undated.size}") }, { open = false; vm.open(Screen.Undated) })
             DropdownMenuItem({ Text("Обновить") }, { open = false; vm.startScan() })
         }
     }
@@ -253,6 +254,8 @@ private fun SelectionBar(vm: AppViewModel, items: List<MediaItem>, picked: Set<S
     val favorite = chosen.any { !it.favorite }
     val hide = chosen.any { !it.hidden }
     var menu by remember { mutableStateOf(false) }
+    var redate by remember { mutableStateOf(false) }
+    if (redate) DateDialog(vm, chosen, { redate = false }) { redate = false; close() }
     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = close) { Icon(Icons.Filled.Close, "Отменить выбор") }
         Text("${chosen.size}", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
@@ -279,6 +282,9 @@ private fun SelectionBar(vm: AppViewModel, items: List<MediaItem>, picked: Set<S
                             vm.notify("Для коллажа выберите от ${CollageLayout.MIN} до ${CollageLayout.MAX} фото")
                         }
                     })
+                }
+                if (chosen.all { it.kind == "image" || it.kind == "video" }) {
+                    DropdownMenuItem({ Text("Изменить дату") }, { menu = false; redate = true })
                 }
                 DropdownMenuItem({ Text(if (hide) "Скрыть" else "Показать") }, { menu = false; vm.hide(picked, hide); close() })
             }

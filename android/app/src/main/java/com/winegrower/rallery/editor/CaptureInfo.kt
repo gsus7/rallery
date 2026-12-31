@@ -71,6 +71,24 @@ object CaptureInfo {
         if (!dated) copyFileTime(original, copy)
     }
 
+    /** Writes the date into the photo itself, without touching the picture; false if this kind of file cannot hold it. */
+    fun writeDate(file: File, taken: Long): Boolean = try {
+        val time = file.lastModified()
+        val zone = TimeZone.getDefault()
+        val text = SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).apply { timeZone = zone }.format(taken)
+        ExifInterface(file).run {
+            for (tag in listOf(ExifInterface.TAG_DATETIME_ORIGINAL, ExifInterface.TAG_DATETIME_DIGITIZED)) setAttribute(tag, text)
+            val offset = offset(taken + zone.getOffset(taken), taken)
+            for (tag in listOf(ExifInterface.TAG_OFFSET_TIME_ORIGINAL, ExifInterface.TAG_OFFSET_TIME_DIGITIZED)) setAttribute(tag, offset)
+            saveAttributes()
+        }
+        file.setLastModified(time)
+        true
+    } catch (e: Exception) {
+        Log.w(TAG, "The date was not written", e)
+        false
+    }
+
     /** A trimmed video is stamped with the current time; puts [taken] into its header instead. */
     fun copyVideo(original: File, copy: File, taken: Long) {
         try {

@@ -16,7 +16,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -41,6 +51,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.graphics.drawable.toBitmap
@@ -56,6 +67,7 @@ import com.winegrower.rallery.audio.PLAYBACK_AUDIO
 import com.winegrower.rallery.core.MediaItem
 import com.winegrower.rallery.core.StoryItem
 import com.winegrower.rallery.ui.AppViewModel
+import com.winegrower.rallery.ui.theme.Palette
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
@@ -126,8 +138,11 @@ fun StoryPlayerScreen(vm: AppViewModel, story: StoryItem) {
         if (next > items.lastIndex) vm.back() else wanted = next.coerceAtLeast(0)
     }
 
-    val music = remember(story.musicPath) {
-        story.musicPath?.let { path ->
+    var musicPath by rememberSaveable { mutableStateOf(story.musicPath) }
+    // The page waits while music is chosen, but the music plays on: it has to be heard.
+    var choosing by rememberSaveable { mutableStateOf(false) }
+    val music = remember(musicPath) {
+        musicPath?.let { path ->
             ExoPlayer.Builder(context).setAudioAttributes(PLAYBACK_AUDIO, true).build().apply {
                 setMediaItem(Media3Item.fromUri(Uri.fromFile(File(path))))
                 repeatMode = Player.REPEAT_MODE_ALL
@@ -167,7 +182,7 @@ fun StoryPlayerScreen(vm: AppViewModel, story: StoryItem) {
         var last = withFrameMillis { it }
         while (played < length) {
             val now = withFrameMillis { it }
-            if (!held && visible) played += now - last
+            if (!held && !choosing && visible) played += now - last
             last = now
             progress = played / length.toFloat()
         }
@@ -191,7 +206,7 @@ fun StoryPlayerScreen(vm: AppViewModel, story: StoryItem) {
     ) {
         for (slide in listOfNotNull(leaving, shown)) {
             key(slide.index) {
-                SlideView(slide, first = leaving == null, playing = slide === shown && !paused && visible, silent = music != null) {
+                SlideView(slide, first = leaving == null, playing = slide === shown && !paused && !choosing && visible, silent = music != null) {
                     if (slide === shown) leaving = null
                 }
             }
@@ -211,9 +226,55 @@ fun StoryPlayerScreen(vm: AppViewModel, story: StoryItem) {
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = { vm.back() }) { Text("Закрыть", color = Color.White) }
-                Text(story.title, color = Color.White)
+                Text(story.title, Modifier.weight(1f), color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                TextButton(onClick = { choosing = true }) { Text("Музыка", color = Color.White) }
             }
         }
+        if (choosing) {
+            MusicSheet(vm, musicPath, { choosing = false }) { path ->
+                musicPath = path
+                if (story.id != "slideshow") vm.chooseStoryMusic(story, path)
+            }
+        }
+    }
+}
+
+/** Every tap is heard at once; the list stays open until it is closed. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MusicSheet(vm: AppViewModel, current: String?, onClose: () -> Unit, onChoose: (String?) -> Unit) {
+    // Not the list of the audio tab: a search there would thin it out.
+    var tracks by remember { mutableStateOf<List<MediaItem>?>(null) }
+    var query by rememberSaveable { mutableStateOf("") }
+    LaunchedEffect(Unit) { tracks = runCatching { vm.repo.list("audio").items.sortedBy { it.name.lowercase() } }.getOrDefault(emptyList()) }
+    val all = tracks ?: return
+    val shown = remember(all, query) { all.filter { it.name.contains(query.trim(), true) || it.bucket.contains(query.trim(), true) } }
+    ModalBottomSheet(onDismissRequest = onClose) {
+        if (all.size > 8) {
+            OutlinedTextField(
+                query,
+                { query = it },
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                placeholder = { Text("Название или папка") },
+                singleLine = true,
+            )
+        }
+        LazyColumn(Modifier.fillMaxWidth()) {
+            item { TrackRow("Без музыки", "", current == null) { onChoose(null) } }
+            items(shown, key = { it.id }) { track -> TrackRow(track.name, track.bucket, track.path == current) { onChoose(track.path) } }
+        }
+        if (all.isEmpty()) Text("На телефоне не нашлось музыки", Modifier.padding(16.dp))
+    }
+}
+
+@Composable
+private fun TrackRow(name: String, folder: String, current: Boolean, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().selectable(current, onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(name, color = if (current) Palette.rust else Color.Unspecified, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (folder.isNotEmpty()) Text(folder, color = Palette.sand, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+        }
+        if (current) Icon(Icons.Filled.Check, "Выбрано", tint = Palette.rust)
     }
 }
 
@@ -251,9 +312,8 @@ private fun SlideView(slide: Slide, first: Boolean, playing: Boolean, silent: Bo
 private fun StoryVideo(item: MediaItem, playing: Boolean, silent: Boolean, onFirstFrame: () -> Unit) {
     val context = LocalContext.current
     val player = remember(item.path) {
-        ExoPlayer.Builder(context).setAudioAttributes(PLAYBACK_AUDIO, !silent).build().apply {
+        ExoPlayer.Builder(context).build().apply {
             setMediaItem(Media3Item.fromUri(Uri.fromFile(File(item.path))))
-            volume = if (silent) 0f else 1f
             addListener(object : Player.Listener {
                 override fun onRenderedFirstFrame() = onFirstFrame()
             })
@@ -261,6 +321,10 @@ private fun StoryVideo(item: MediaItem, playing: Boolean, silent: Boolean, onFir
         }
     }
     DisposableEffect(player) { onDispose { player.release() } }
+    LaunchedEffect(player, silent) {
+        player.setAudioAttributes(PLAYBACK_AUDIO, !silent)
+        player.volume = if (silent) 0f else 1f
+    }
     LaunchedEffect(player, playing) { player.playWhenReady = playing }
     AndroidView({ PlayerView(it).apply { this.player = player; useController = false } }, Modifier.fillMaxSize())
 }

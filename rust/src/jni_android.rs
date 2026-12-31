@@ -525,3 +525,29 @@ pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_textLines<'l>
         _ => std::ptr::null_mut(),
     }
 }
+
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_setDates<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    payload: JString<'l>,
+) -> jstring {
+    let payload = arg(&mut env, &payload);
+    ret(&mut env, api::run(|| api::set_dates(&payload)))
+}
+
+jni_str!(
+    Java_com_winegrower_rallery_core_NativeCore_undatedItems,
+    api::undated_items()
+);
+
+#[no_mangle]
+pub extern "system" fn Java_com_winegrower_rallery_core_NativeCore_setStoryMusic<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    id: JString<'l>,
+    path: JString<'l>,
+) -> jstring {
+    let (id, path) = (arg(&mut env, &id), arg(&mut env, &path));
+    ret(&mut env, api::run(|| api::set_story_music(&id, &path)))
+}

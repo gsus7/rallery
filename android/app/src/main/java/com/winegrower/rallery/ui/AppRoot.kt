@@ -160,6 +160,7 @@ private fun Overlay(vm: AppViewModel, screen: Screen) {
         Screen.People -> PeopleScreen(vm)
         Screen.Hidden -> GridScreen(vm, "Скрытые", vm.hidden, showStories = false, onBack = { vm.back() })
         Screen.Favorites -> GridScreen(vm, "Избранное", vm.favorites, showStories = false, onBack = { vm.back() })
+        Screen.Undated -> GridScreen(vm, "Без даты съёмки", vm.undated, showStories = false, onBack = { vm.back() })
         Screen.Equalizer -> EqualizerScreen(vm)
         Screen.Player -> PlayerScreen(vm)
         is Screen.Map -> MapScreen(vm, screen.item)

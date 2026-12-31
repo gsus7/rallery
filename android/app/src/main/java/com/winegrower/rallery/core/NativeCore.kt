@@ -48,6 +48,9 @@ object NativeCore {
     @JvmStatic external fun pendingLooks(limit: Int): String
     @JvmStatic external fun saveLooks(payload: String): String
     @JvmStatic external fun similar(): String
+    @JvmStatic external fun setDates(payload: String): String
+    @JvmStatic external fun undatedItems(): String
+    @JvmStatic external fun setStoryMusic(id: String, path: String): String
     @JvmStatic external fun pendingWords(limit: Int): String
     @JvmStatic external fun saveWords(payload: String): String
     @JvmStatic external fun words(id: String): String

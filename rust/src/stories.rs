@@ -368,6 +368,7 @@ mod tests {
             missing_since: 0,
             dated: false,
             named: Some(taken),
+            chosen: None,
             details: None,
             look: None,
             words: None,
