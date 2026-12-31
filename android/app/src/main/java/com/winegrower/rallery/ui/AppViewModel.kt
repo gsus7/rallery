@@ -41,8 +41,10 @@ import com.winegrower.rallery.editor.MediaEditor
 import com.winegrower.rallery.editor.StickerStore
 import com.winegrower.rallery.editor.StoryFilm
 import com.winegrower.rallery.faces.FaceIndexer
+import com.winegrower.rallery.notice.StoryNotices
 import com.winegrower.rallery.safe.Safe
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -55,6 +57,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
+import java.time.LocalTime
 import kotlinx.coroutines.withContext
 
 /** One opened overlay; [id] keys its saved UI state such as scroll position. */
@@ -120,6 +123,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val hiddenLock = HiddenLock(app)
     val safe = Safe(app)
     private val backups = Backups(app, repo)
+    private val notices = StoryNotices(app)
+    /** Notifications about stories. */
+    var noticesOn by mutableStateOf(notices.enabled)
+        private set
+    var noticeTime by mutableStateOf(notices.time)
+        private set
+    var noticesOffered by mutableStateOf(notices.offered)
+        private set
+    var noticesAllowed by mutableStateOf(notices.allowed)
+        private set
+    /** Done when the library can be asked. */
+    private val ready = CompletableDeferred<Unit>()
     /** Null when nothing is going on. */
     var backupStep by mutableStateOf<BackupStep?>(null)
         private set
@@ -240,12 +255,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private set
 
     init {
+        notices.ensure()
         val ctx = getApplication<Application>()
         ctx.contentResolver.registerContentObserver(Uri.parse("content://media/external"), true, libraryObserver)
         viewModelScope.launch {
             runCatching { repo.setup() }
                 .onSuccess { result -> result.optStringOrEmpty("warning").takeIf { it.isNotBlank() }?.let(::notify) }
                 .onFailure { notify("Не удалось открыть базу: ${it.message}") }
+            ready.complete(Unit)
             // Show the saved library right away; the scan then brings it up to date.
             refresh().join()
             checkBackup()
@@ -554,6 +571,35 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: OutOfMemoryError) {
                 notify("Не хватает памяти для этого фото")
             }
+        }
+    }
+
+    fun setNotices(on: Boolean, time: LocalTime = noticeTime) {
+        notices.set(on, time)
+        checkNotices()
+    }
+
+    fun checkNotices() {
+        noticesOn = notices.enabled
+        noticeTime = notices.time
+        noticesOffered = notices.offered
+        noticesAllowed = notices.allowed
+    }
+
+    /** From a notification, perhaps of yesterday. */
+    fun openNotifiedStory(id: String) {
+        viewModelScope.launch {
+            ready.await()
+            val story = notices.story(id) ?: return@launch
+            val items = runCatching { repo.storyItems(story.itemIds) }.getOrDefault(emptyList())
+            val left = items.filter { !it.trashed && !it.hidden && File(it.path).exists() }
+            if (left.isEmpty()) {
+                notify("Этих фото больше нет")
+                return@launch
+            }
+            leaveHidden()
+            if ((overlay as? Screen.Story)?.story?.id == id) return@launch
+            open(Screen.Story(story.copy(itemIds = left.map { it.id }, count = left.size)))
         }
     }
 

@@ -174,6 +174,7 @@ fun GridScreen(
             }
         }
         if (showStories && title != null && vm.backupDue && picked.isEmpty() && !search) BackupReminder(vm)
+        else if (showStories && title != null && vm.stories.isNotEmpty() && !vm.noticesOffered && picked.isEmpty() && !search) NoticeOffer(vm)
         if (items.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Пока пусто") }
         } else {
@@ -244,12 +245,15 @@ fun GridScreen(
 
 @Composable
 private fun MoreMenu(vm: AppViewModel) {
+    var notices by remember { mutableStateOf(false) }
+    if (notices) NoticeDialog(vm) { notices = false }
     var open by remember { mutableStateOf(false) }
     Box {
         IconButton(onClick = { open = true }) { Icon(Icons.Filled.MoreVert, "Ещё") }
         DropdownMenu(open, { open = false }) {
             DropdownMenuItem({ Text("Похожие фото") }, { open = false; vm.open(Screen.Similar) })
             if (vm.undated.isNotEmpty()) DropdownMenuItem({ Text("Без даты съёмки: ${vm.undated.size}") }, { open = false; vm.open(Screen.Undated) })
+            DropdownMenuItem({ Text("Уведомления о сторис") }, { open = false; notices = true })
             DropdownMenuItem({ Text("Резервная копия") }, { open = false; vm.open(Screen.Backup) })
             DropdownMenuItem({ Text("Обновить") }, { open = false; vm.startScan() })
         }
